@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -106,6 +105,7 @@ data class ProfileUiState(
     val feedPage: Int = 1,
     val feedHasMore: Boolean = false,
     val isLoadingFeed: Boolean = false,
+    val deferredSectionsVersion: Int = 0,
 
     // Connections / followers sheet
     val peopleSheet: ProfilePeopleSheetState = ProfilePeopleSheetState(),
@@ -181,9 +181,18 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
     private var lastCacheTargetKey: String? = null
     private var feedRequestVersion: Int = 0
     private val feedItemsByFilter = mutableMapOf<String, List<FeedItem>>()
+    private var deferredSectionsLoadedUserId: String? = null
+    private var isDeferredSectionsRequestInFlight: Boolean = false
     
     fun loadProfile(userId: String? = null, forceRefresh: Boolean = false) {
         val effectiveUserId = userId ?: "me"
+        if (targetUserId != effectiveUserId) {
+            // Deferred data belongs to one profile only; never reuse it across navigation.
+            deferredSectionsLoadedUserId = null
+            isDeferredSectionsRequestInFlight = false
+            feedRequestVersion += 1
+            feedItemsByFilter.clear()
+        }
         targetUserId = effectiveUserId
 
         val now = System.currentTimeMillis()
@@ -236,17 +245,19 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
                     activityHeatmap = cachedProfile.activityHeatmap,
                     feedItems = cachedProfile.recentActivity.items,
                     feedHasMore = cachedProfile.recentActivity.hasMore,
+                    connectionStatus = cachedProfile.viewerContext.connectionStatus,
+                    connectionId = cachedProfile.viewerContext.connectionId,
+                    isFollowing = cachedProfile.viewerContext.isFollowing,
+                    isFollowedBy = cachedProfile.viewerContext.isFollowedBy,
                     isOwner = isOwner,
                     currentUserId = currentUserId,
                     visitLoaderGiftIdHint = cachedProfile.user.visitLoaderGiftId
                 )
                 lastLoadedUserId = effectiveUserId
                 lastLoadedAtMillis = cachedSnapshot.cachedAtMillis
-                loadActivityYears(cachedProfile.user.id)
             }
             val equippedLoader = SettingsPreferences.equippedProfileLoaderGiftId(context).first()
             val localProfileFrameEnabled = SettingsPreferences.profileFrameEnabled(context).first()
-            val reduceAnimations = SettingsPreferences.reduceAnimations(context).first()
             val visitHint = when {
                 isOwner -> equippedLoader
                 else -> ProfileLoaderGiftMemory.get(effectiveUserId)
@@ -266,16 +277,17 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
                 !forceRefresh &&
                 (System.currentTimeMillis() - cachedSnapshot.cachedAtMillis) < cacheTtlMillis
             ) {
-                loadCompleteFeed(_uiState.value.feedFilter, keepCurrentItems = true)
                 isProfileRequestInFlight = false
                 return@launch
             }
             
             // Load profile
-            ApiClient.getProfile(context, effectiveUserId)
+            ProfileRequestCoordinator.request(context, effectiveUserId)
                 .onSuccess { profile ->
                     lastLoadedUserId = effectiveUserId
                     lastLoadedAtMillis = System.currentTimeMillis()
+                    // A refreshed core payload invalidates any older deferred bundle.
+                    deferredSectionsLoadedUserId = null
                     val mergedUser = if (isOwner) {
                         val v = profile.user.visitLoaderGiftId ?: equippedLoader
                         profile.user.copy(visitLoaderGiftId = v?.takeIf { it.isNotBlank() })
@@ -336,28 +348,20 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
                         requestedTargetKey = cacheTargetKey,
                         profile = mergedProfile
                     )
-                    val shouldHoldForVisitLoader =
-                        !isOwner &&
-                            !reduceAnimations &&
-                            visitHint.isNullOrBlank() &&
-                            !mergedProfile.user.visitLoaderGiftId.isNullOrBlank()
-                    if (shouldHoldForVisitLoader) {
-                        _uiState.value = _uiState.value.copy(
-                            visitLoaderGiftIdHint = mergedProfile.user.visitLoaderGiftId,
-                            isLoading = true
-                        )
-                        delay(900)
-                    }
                     _uiState.value = _uiState.value.copy(
                         profile = mergedProfile,
                         isLoading = false,
                         activityHeatmap = mergedProfile.activityHeatmap,
                         feedItems = mergedProfile.recentActivity.items,
                         feedHasMore = mergedProfile.recentActivity.hasMore,
+                        connectionStatus = mergedProfile.viewerContext.connectionStatus,
+                        connectionId = mergedProfile.viewerContext.connectionId,
+                        isFollowing = mergedProfile.viewerContext.isFollowing,
+                        isFollowedBy = mergedProfile.viewerContext.isFollowedBy,
+                        deferredSectionsVersion = _uiState.value.deferredSectionsVersion + 1,
                         visitLoaderGiftIdHint = mergedProfile.user.visitLoaderGiftId
                     )
                     feedItemsByFilter["all"] = mergedProfile.recentActivity.items
-                    loadCompleteFeed(_uiState.value.feedFilter, keepCurrentItems = true)
                     
                     if (!isOwner) {
                         HomeFeedInteractionMemory.recordProfileVisit(
@@ -366,14 +370,6 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
                             currentUserId = currentUserId
                         )
                     }
-
-                    // Load relationship status for non-owners
-                    if (!isOwner && currentUserId != null) {
-                        loadRelationshipStatus(profile.user.id)
-                    }
-                    
-                    // Load activity years
-                    loadActivityYears(profile.user.id)
 
                     isProfileRequestInFlight = false
                 }
@@ -409,9 +405,7 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
 
         // Encodes the full profile JSON per key; keep it off the main thread.
         viewModelScope.launch(Dispatchers.IO) {
-            keys.forEach { targetKey ->
-                profileCacheStore.put(cacheOwnerId, targetKey, profile)
-            }
+            profileCacheStore.putAliases(cacheOwnerId, keys, profile)
         }
     }
 
@@ -426,47 +420,84 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
         loadProfile(userId = null, forceRefresh = false)
     }
     
-    private fun loadRelationshipStatus(userId: String) {
+    /** Load the legacy heavy profile bundle only after the user reaches those sections. */
+    fun loadDeferredProfileSections() {
+        val visibleProfile = _uiState.value.profile ?: return
+        if (deferredSectionsLoadedUserId == visibleProfile.user.id || isDeferredSectionsRequestInFlight) return
+
+        isDeferredSectionsRequestInFlight = true
         viewModelScope.launch {
-            // Get connection status
-            ApiClient.getConnectionStatus(context, userId)
-                .onSuccess { status ->
-                    _uiState.value = _uiState.value.copy(
-                        connectionStatus = status.status,
-                        connectionId = status.connectionId
-                    )
+            val requestedProfileId = visibleProfile.user.id
+            val requestTarget = targetUserId ?: requestedProfileId
+            val fullProfile = ProfileRequestCoordinator.request(
+                context = context,
+                userId = requestTarget,
+                includeAll = true
+            ).getOrNull()
+
+            if (fullProfile != null && _uiState.value.profile?.user?.id == requestedProfileId) {
+                val currentState = _uiState.value
+                val currentProfile = currentState.profile ?: visibleProfile
+                val mergedViewerContext = fullProfile.viewerContext.copy(
+                    connectionStatus = currentProfile.viewerContext.connectionStatus,
+                    connectionId = currentProfile.viewerContext.connectionId,
+                    direction = currentProfile.viewerContext.direction,
+                    isFollowing = currentState.isFollowing,
+                    isFollowedBy = currentState.isFollowedBy
+                )
+                val mergedProfile = fullProfile.copy(
+                    user = fullProfile.user.copy(
+                        profileRing = fullProfile.user.profileRing ?: currentProfile.user.profileRing,
+                        visitLoaderGiftId = fullProfile.user.visitLoaderGiftId
+                            ?: currentProfile.user.visitLoaderGiftId
+                    ),
+                    viewerContext = mergedViewerContext
+                )
+                val useBundledFirstFeedPage = currentState.feedFilter == "all"
+                val firstFeedItems = if (useBundledFirstFeedPage) {
+                    mergedProfile.recentActivity.items
+                } else {
+                    currentState.feedItems
                 }
-            
-            // Get follow status
-            ApiClient.getFollowStatus(context, userId)
-                .onSuccess { status ->
-                    _uiState.value = _uiState.value.copy(
-                        isFollowing = status.isFollowing,
-                        isFollowedBy = status.isFollowedBy
-                    )
+
+                _uiState.value = currentState.copy(
+                    profile = mergedProfile,
+                    activityHeatmap = mergedProfile.activityHeatmap,
+                    feedItems = firstFeedItems,
+                    feedPage = if (useBundledFirstFeedPage) 1 else currentState.feedPage,
+                    feedHasMore = if (useBundledFirstFeedPage) {
+                        mergedProfile.recentActivity.hasMore
+                    } else {
+                        currentState.feedHasMore
+                    },
+                    isLoadingFeed = false
+                )
+                if (useBundledFirstFeedPage) {
+                    feedItemsByFilter["all"] = firstFeedItems
                 }
-            
-            // Get mutual info
-            ApiClient.getMutualInfo(context, userId)
-                .onSuccess { info ->
-                    _uiState.value = _uiState.value.copy(
-                        mutualConnections = info.mutualConnections,
-                        mutualFollowers = info.mutualFollowers,
-                        mutualConnectionsCount = info.mutualConnectionsCount,
-                        mutualFollowersCount = info.mutualFollowersCount
-                    )
-                }
-        }
-    }
-    
-    private fun loadActivityYears(userId: String) {
-        viewModelScope.launch {
-            ApiClient.getActivityYears(context, userId)
+                deferredSectionsLoadedUserId = requestedProfileId
+                persistCurrentProfileSnapshot()
+
+                // These deferred metadata reads are deliberately sequential.
+                ApiClient.getActivityYears(context, requestedProfileId)
                 .onSuccess { response ->
                     _uiState.value = _uiState.value.copy(
                         availableYears = response.years
                     )
                 }
+                if (!_uiState.value.isOwner) {
+                    ApiClient.getMutualInfo(context, requestedProfileId)
+                        .onSuccess { info ->
+                            _uiState.value = _uiState.value.copy(
+                                mutualConnections = info.mutualConnections,
+                                mutualFollowers = info.mutualFollowers,
+                                mutualConnectionsCount = info.mutualConnectionsCount,
+                                mutualFollowersCount = info.mutualFollowersCount
+                            )
+                        }
+                }
+            }
+            isDeferredSectionsRequestInFlight = false
         }
     }
 
@@ -636,14 +667,11 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
             else -> filter.lowercase()
         }
         if (normalizedFilter !in setOf("all", "posts", "articles", "forum", "videos")) return
-        loadCompleteFeed(normalizedFilter, keepCurrentItems = false)
+        loadFirstFeedPage(normalizedFilter, keepCurrentItems = false)
     }
 
-    /**
-     * Profile activity is intentionally loaded to completion. The profile grid and the
-     * scrollable activity viewer should never require a manual "Load more" action.
-     */
-    private fun loadCompleteFeed(filter: String, keepCurrentItems: Boolean) {
+    /** Fetch one page only; later pages are requested by the profile scroll position. */
+    private fun loadFirstFeedPage(filter: String, keepCurrentItems: Boolean) {
         val userId = _uiState.value.profile?.user?.id ?: targetUserId ?: return
         val requestVersion = ++feedRequestVersion
         val initialItems = when {
@@ -660,43 +688,69 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
         )
 
         viewModelScope.launch {
-            val loadedItems = mutableListOf<FeedItem>()
-            var page = 1
-            var hasMore: Boolean
-
-            do {
-                val result = ApiClient.getProfileFeed(
-                    context = context,
-                    userId = userId,
-                    page = page,
-                    limit = 100,
-                    filter = filter
-                )
-                if (requestVersion != feedRequestVersion) return@launch
-
-                val response = result.getOrElse {
+            val response = ApiClient.getProfileFeed(
+                context = context,
+                userId = userId,
+                page = 1,
+                limit = 20,
+                filter = filter
+            ).getOrElse {
+                if (requestVersion == feedRequestVersion) {
                     _uiState.value = _uiState.value.copy(isLoadingFeed = false, feedHasMore = false)
-                    return@launch
                 }
-                loadedItems += response.items
-                hasMore = response.hasMore && response.items.isNotEmpty()
-
-                _uiState.value = _uiState.value.copy(
-                    feedItems = loadedItems.distinctBy { it.id },
-                    feedPage = page,
-                    feedHasMore = hasMore,
-                    isLoadingFeed = hasMore
-                )
-                feedItemsByFilter[filter] = _uiState.value.feedItems
-                page += 1
-            } while (hasMore)
-
-            if (requestVersion == feedRequestVersion) {
-                _uiState.value = _uiState.value.copy(
-                    feedHasMore = false,
-                    isLoadingFeed = false
-                )
+                return@launch
             }
+            if (requestVersion != feedRequestVersion) return@launch
+
+            val pageItems = if (keepCurrentItems) {
+                (response.items + initialItems).distinctBy { it.id }
+            } else {
+                response.items.distinctBy { it.id }
+            }
+            _uiState.value = _uiState.value.copy(
+                feedItems = pageItems,
+                feedPage = 1,
+                feedHasMore = response.hasMore && response.items.isNotEmpty(),
+                isLoadingFeed = false
+            )
+            feedItemsByFilter[filter] = pageItems
+        }
+    }
+
+    fun loadMoreFeed() {
+        val state = _uiState.value
+        val userId = state.profile?.user?.id ?: return
+        if (state.isLoadingFeed || !state.feedHasMore) return
+
+        val requestVersion = feedRequestVersion
+        val nextPage = state.feedPage + 1
+        val filter = state.feedFilter
+        _uiState.value = state.copy(isLoadingFeed = true)
+
+        viewModelScope.launch {
+            val response = ApiClient.getProfileFeed(
+                context = context,
+                userId = userId,
+                page = nextPage,
+                limit = 20,
+                filter = filter
+            ).getOrElse {
+                if (requestVersion == feedRequestVersion) {
+                    // Stop here instead of automatically retrying while the list remains at the end.
+                    _uiState.value = _uiState.value.copy(isLoadingFeed = false, feedHasMore = false)
+                }
+                return@launch
+            }
+            if (requestVersion != feedRequestVersion) return@launch
+
+            val mergedItems = (_uiState.value.feedItems + response.items).distinctBy { it.id }
+            _uiState.value = _uiState.value.copy(
+                feedItems = mergedItems,
+                feedPage = nextPage,
+                feedHasMore = response.hasMore && response.items.isNotEmpty(),
+                isLoadingFeed = false
+            )
+            feedItemsByFilter[filter] = mergedItems
         }
     }
 

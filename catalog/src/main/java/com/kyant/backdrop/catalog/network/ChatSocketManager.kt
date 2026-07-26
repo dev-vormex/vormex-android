@@ -33,9 +33,9 @@ import kotlin.coroutines.resume
  * - chat:cleared
  *
  * Configuration:
+ * - Default: "https://vormex-backend.onrender.com"
  * - For local dev with `adb reverse tcp:5000 tcp:5000`: use "http://localhost:5000"
  * - For Android emulator without adb reverse: use "http://10.0.2.2:5000"
- * - For production: use your production WebSocket URL (e.g., "https://api.vormex.com")
  */
 object ChatSocketManager {
     private const val TAG = "ChatSocket"
@@ -50,7 +50,8 @@ object ChatSocketManager {
     private var isAuthenticated = false
     var currentUserId: String? = null
     private var currentTransportName: String? = null
-    private const val SEND_ACK_TIMEOUT_MS = 3_000L
+    // Give realtime delivery a fair chance before performing the single REST fallback.
+    private const val SEND_ACK_TIMEOUT_MS = 8_000L
     
     // Track joined rooms to re-join on reconnect
     private val joinedRooms = mutableSetOf<String>()

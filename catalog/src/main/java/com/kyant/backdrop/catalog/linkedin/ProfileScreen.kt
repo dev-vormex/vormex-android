@@ -389,6 +389,8 @@ fun ProfileScreen(
                         onToggleFollow = { screenViewModel.toggleFollow() },
                         onToggleProfileSave = { screenViewModel.toggleProfileSave() },
                         onFilterChange = { screenViewModel.setFeedFilter(it) },
+                        onLoadDeferredSections = { screenViewModel.loadDeferredProfileSections() },
+                        onLoadMoreFeed = { screenViewModel.loadMoreFeed() },
                         onYearChange = { screenViewModel.loadActivityForYear(it) },
                         onEditBio = { screenViewModel.startEditingBio() },
                         onSaveBio = { screenViewModel.saveEditedBio() },
@@ -525,7 +527,10 @@ fun ProfileScreen(
                     isDarkTheme = isDarkTheme,
                     onDismiss = { openedActivityItemId = null },
                     onOpenItem = onOpenFeedItem,
-                    onVotePoll = { postId, optionId -> screenViewModel.votePoll(postId, optionId) }
+                    onVotePoll = { postId, optionId -> screenViewModel.votePoll(postId, optionId) },
+                    hasMore = uiState.feedHasMore,
+                    isLoadingMore = uiState.isLoadingFeed,
+                    onLoadMore = { screenViewModel.loadMoreFeed() }
                 )
             }
 
@@ -1725,6 +1730,8 @@ private fun ProfileContent(
     onToggleFollow: () -> Unit,
     onToggleProfileSave: () -> Unit,
     onFilterChange: (String) -> Unit,
+    onLoadDeferredSections: () -> Unit,
+    onLoadMoreFeed: () -> Unit,
     onYearChange: (Int) -> Unit,
     onEditBio: () -> Unit,
     onSaveBio: () -> Unit,
@@ -1787,6 +1794,27 @@ private fun ProfileContent(
     }
     val isGameProfileTheme = profileThemeKey == GameRetroProfileThemeKey
     val listState = rememberLazyListState()
+    val shouldLoadDeferredSections by remember(listState) {
+        derivedStateOf {
+            // Header stays core-only; scrolling into About/lower sections opts into include=all.
+            (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) > 0
+        }
+    }
+    val shouldLoadMoreFeed by remember(listState) {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            layoutInfo.totalItemsCount > 0 && lastVisibleIndex >= layoutInfo.totalItemsCount - 2
+        }
+    }
+    LaunchedEffect(shouldLoadDeferredSections, profile.user.id, uiState.deferredSectionsVersion) {
+        if (shouldLoadDeferredSections) onLoadDeferredSections()
+    }
+    LaunchedEffect(shouldLoadMoreFeed, uiState.feedHasMore, uiState.isLoadingFeed) {
+        if (shouldLoadMoreFeed && uiState.feedHasMore && !uiState.isLoadingFeed) {
+            onLoadMoreFeed()
+        }
+    }
     val profileSectionSeparatorColor = when {
         // Keep the animated glass background visible between translucent profile cards.
         // The old opaque light separator also became the LazyColumn background, which
@@ -2187,7 +2215,10 @@ private fun ProfileActivityFeedOverlay(
     isDarkTheme: Boolean,
     onDismiss: () -> Unit,
     onOpenItem: (FeedItem) -> Unit,
-    onVotePoll: (String, String) -> Unit
+    onVotePoll: (String, String) -> Unit,
+    hasMore: Boolean,
+    isLoadingMore: Boolean,
+    onLoadMore: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
 
@@ -2195,6 +2226,16 @@ private fun ProfileActivityFeedOverlay(
         items.indexOfFirst { it.id == selectedItemId }.coerceAtLeast(0)
     }
     val feedListState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val shouldLoadMore by remember(feedListState) {
+        derivedStateOf {
+            val layoutInfo = feedListState.layoutInfo
+            val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            layoutInfo.totalItemsCount > 0 && lastVisibleIndex >= layoutInfo.totalItemsCount - 3
+        }
+    }
+    LaunchedEffect(shouldLoadMore, hasMore, isLoadingMore) {
+        if (shouldLoadMore && hasMore && !isLoadingMore) onLoadMore()
+    }
     val filterLabel = when (currentFilter) {
         "posts" -> "Posts"
         "articles" -> "Articles"

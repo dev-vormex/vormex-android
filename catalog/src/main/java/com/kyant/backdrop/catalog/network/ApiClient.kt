@@ -129,9 +129,10 @@ object ApiClient {
     }
     private val managedAdSessionId = UUID.randomUUID().toString()
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private const val DEFAULT_REQUEST_TIMEOUT_MILLIS = 60_000L
-    private const val DEFAULT_CONNECT_TIMEOUT_MILLIS = 20_000L
-    private const val DEFAULT_SOCKET_TIMEOUT_MILLIS = 60_000L
+    // Interactive REST calls must fail promptly so socket fallback never turns into a minute-long wait.
+    private const val DEFAULT_REQUEST_TIMEOUT_MILLIS = 15_000L
+    private const val DEFAULT_CONNECT_TIMEOUT_MILLIS = 15_000L
+    private const val DEFAULT_SOCKET_TIMEOUT_MILLIS = 15_000L
     private const val UPLOAD_REQUEST_TIMEOUT_MILLIS = 300_000L
     private const val UPLOAD_CONNECT_TIMEOUT_MILLIS = 30_000L
     private const val UPLOAD_SOCKET_TIMEOUT_MILLIS = 300_000L
@@ -1305,11 +1306,18 @@ object ApiClient {
     }
     
     // Profile APIs
-    suspend fun getProfile(context: Context, userId: String = "me"): Result<FullProfileResponse> {
+    suspend fun getProfile(
+        context: Context,
+        userId: String = "me",
+        includeAll: Boolean = false
+    ): Result<FullProfileResponse> {
         return try {
             val token = getToken(context) ?: return Result.failure(Exception("Not logged in"))
             val response = client.get("$BASE_URL/users/$userId/profile") {
                 header("Authorization", "Bearer $token")
+                // Core is the default; the full legacy bundle is fetched only after the
+                // user scrolls into the deferred profile sections.
+                if (includeAll) parameter("include", "all")
             }
             if (response.status.isSuccess()) {
                 Result.success(response.body())

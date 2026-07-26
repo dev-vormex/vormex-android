@@ -1,13 +1,17 @@
 # Android Liquid Glass (Backdrop)
 
-## Local Vormex Backend
+## Vormex Backend
 
-Debug builds connect to the local `vormex-backend` by default:
+Debug builds connect to the local backend by default:
 
-- API: `http://127.0.0.1:5000/api`
-- Socket.IO: `http://127.0.0.1:5000`
+- API: `http://localhost:5000/api`
+- Socket.IO: `http://localhost:5000`
 
-This is set up for both emulators and physical devices when you use `adb reverse tcp:5000 tcp:5000`, which makes the phone's `127.0.0.1:5000` point to your computer's local backend.
+Release builds continue to use the Render backend.
+
+### Local backend setup
+
+Start the backend on port 5000, then expose that port to the connected phone.
 
 Quick start for a connected Android phone:
 
@@ -23,7 +27,7 @@ cd ../vormex-android
 ./scripts/connect-device.sh
 ```
 
-If you prefer the emulator host bridge instead, override the debug URLs to `http://10.0.2.2:5000`.
+For a physical device connected with `adb reverse tcp:5000 tcp:5000`, the defaults work unchanged. For the emulator host bridge, override the debug URLs with `http://10.0.2.2:5000`:
 
 You can override debug URLs with Gradle properties:
 

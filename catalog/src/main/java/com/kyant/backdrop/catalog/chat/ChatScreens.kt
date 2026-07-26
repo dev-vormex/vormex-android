@@ -1978,6 +1978,17 @@ private fun ChatThreadScreen(
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
                 }
+                uiState.error
+                    ?.takeIf { it.startsWith("Message not sent.") }
+                    ?.let { error ->
+                        // REST fallback failures stay visible until dismissed or manually retried.
+                        ChatAttachmentError(
+                            message = error,
+                            contentColor = threadContentColor,
+                            onDismiss = { viewModel.clearError() }
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
                 uiState.attachmentUploadError?.let { error ->
                     ChatAttachmentError(
                         message = error,

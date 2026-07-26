@@ -948,6 +948,14 @@ fun LinkedInContent(
         factory = ProfileViewModel.Factory(context)
     )
 
+    // Every profile entry point (feed, reels, chat, More, search, notifications)
+    // converges on this state, so one bounded intent-prefetch covers them all.
+    LaunchedEffect(viewingProfileUserId) {
+        viewingProfileUserId?.let { userId ->
+            ProfileRequestCoordinator.prefetch(context, userId)
+        }
+    }
+
     LaunchedEffect(uiState.isLoggedIn, uiState.currentUserId) {
         notificationUnreadCount = if (uiState.isLoggedIn) {
             ApiClient.getNotificationUnreadCount(context).getOrDefault(0)
@@ -1337,23 +1345,11 @@ fun LinkedInContent(
         }
     }
 
-    // Stagger background prefetches so cold start is not a thundering herd competing with
-    // FeedViewModel (feed + user + socket). Reels metadata + poster warmup runs last.
+    // Section ViewModels load when their screen opens. Keep the optional home reward overlay
+    // well clear of login so it cannot recreate the startup request storm.
     LaunchedEffect(uiState.isLoggedIn) {
-        if (!uiState.isLoggedIn) {
-            rewardCardsViewModel.maybeLoadOnAppOpen(false)
-            return@LaunchedEffect
-        }
-        delay(120)
-        chatViewModel.preloadChats()
-        delay(120)
-        ownProfileViewModel.prefetchOwnProfile()
-        delay(120)
-        findPeopleViewModel.prefetchInitialData()
-        delay(280)
-        retentionViewModel.ensureRetentionLoaded()
-        delay(220)
-        reelsViewModel.prefetchAppStartData(includeHomePreview = showReelsOnHome)
+        if (!uiState.isLoggedIn) return@LaunchedEffect
+        delay(10_000)
         rewardCardsViewModel.maybeLoadOnAppOpen(true)
     }
 

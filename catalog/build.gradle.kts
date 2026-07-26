@@ -35,12 +35,11 @@ val googleWebClientId = googleServerClientId
 val googleAndroidClientId = secret("VORMEX_GOOGLE_ANDROID_CLIENT_ID")
     ?: secret("GOOGLE_CLIENT_ID_ANDROID")
     ?: "562328294412-sfil52dp4f7mapttri74hs9t445ierpd.apps.googleusercontent.com"
-// Debug builds use the local backend by default. Run
-// `adb reverse tcp:5000 tcp:5000` before launching on a device/emulator.
-val localDebugApiBaseUrl = "http://localhost:5000/api"
-val localDebugSocketBaseUrl = "http://localhost:5000"
-val debugApiBaseUrl = secret("VORMEX_DEBUG_API_BASE_URL") ?: localDebugApiBaseUrl
-val debugSocketBaseUrl = secret("VORMEX_DEBUG_SOCKET_BASE_URL") ?: localDebugSocketBaseUrl
+// Debug builds use the backend running on the development machine. A physical
+// device reaches it through `adb reverse tcp:5000 tcp:5000`; an emulator can
+// override these values with 10.0.2.2 through the VORMEX_DEBUG_* properties.
+val debugApiBaseUrl = secret("VORMEX_DEBUG_API_BASE_URL") ?: "http://localhost:5000/api"
+val debugSocketBaseUrl = secret("VORMEX_DEBUG_SOCKET_BASE_URL") ?: "http://localhost:5000"
 val adMobApplicationId = secret("VORMEX_ADMOB_APPLICATION_ID")
     ?: "ca-app-pub-3940256099942544~3347511713"
 val adMobNativeFeedAdUnitId = secret("VORMEX_ADMOB_NATIVE_FEED_AD_UNIT_ID")
@@ -87,8 +86,8 @@ android {
         applicationId = "com.vormex.android"
         minSdk = 23
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.0.7"
+        versionCode = 10
+        versionName = "1.0.8"
         androidResources.localeFilters += arrayOf("en")
         buildConfigField("String", "API_BASE_URL", "\"$releaseApiBaseUrl\"")
         buildConfigField("String", "SOCKET_BASE_URL", "\"$releaseSocketBaseUrl\"")
@@ -98,7 +97,7 @@ android {
         buildConfigField("String", "ADMOB_NATIVE_FEED_AD_UNIT_ID", "\"$adMobNativeFeedAdUnitId\"")
         buildConfigField("String", "ADMOB_NATIVE_REELS_AD_UNIT_ID", "\"$adMobNativeReelsAdUnitId\"")
         buildConfigField("Boolean", "ADS_ENABLED", adsEnabled.toString())
-        // Release must not allow HTTP; debug needs cleartext for local dev (e.g. adb reverse to localhost).
+        // Release must not allow HTTP; debug permits cleartext only for an explicit local override.
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         manifestPlaceholders["adMobApplicationId"] = adMobApplicationId
     }

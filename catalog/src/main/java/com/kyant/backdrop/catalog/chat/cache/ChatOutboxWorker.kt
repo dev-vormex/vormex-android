@@ -16,7 +16,6 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.concurrent.TimeUnit
 
-private const val MAX_AUTO_OUTBOX_ATTEMPTS = 5
 private const val CHAT_OUTBOX_WORK_NAME = "direct-chat-outbox"
 
 class ChatOutboxWorker(
@@ -34,10 +33,11 @@ class ChatOutboxWorker(
             ?.takeIf { it.isNotBlank() }
             ?: return Result.success()
         val entries = repository.getOutboxEntries(ownerId)
-            .filter { it.attempts < MAX_AUTO_OUTBOX_ATTEMPTS }
+            // Failed sends remain available for the UI's explicit Retry action; the worker
+            // only recovers messages that were never attempted (for example after a crash).
+            .filter { it.status.equals("pending", ignoreCase = true) }
         if (entries.isEmpty()) return Result.success()
 
-        var retryNeeded = false
         entries.forEach { originalEntry ->
             var entry = originalEntry.copy(
                 status = "sending",
@@ -97,7 +97,6 @@ class ChatOutboxWorker(
                                 nextAttemptAtEpochMillis = System.currentTimeMillis()
                             )
                             repository.upsertOutboxEntry(failed)
-                            retryNeeded = retryNeeded || failed.attempts < MAX_AUTO_OUTBOX_ATTEMPTS
                         }
                     )
                 },
@@ -107,12 +106,12 @@ class ChatOutboxWorker(
                         nextAttemptAtEpochMillis = System.currentTimeMillis()
                     )
                     repository.upsertOutboxEntry(failed)
-                    retryNeeded = retryNeeded || failed.attempts < MAX_AUTO_OUTBOX_ATTEMPTS
                 }
             )
         }
 
-        return if (retryNeeded) Result.retry() else Result.success()
+        // A failed delivery is surfaced to the user and is never retried in a loop.
+        return Result.success()
     }
 
     companion object {

@@ -1,6 +1,7 @@
 package com.kyant.backdrop.catalog.linkedin
 
 import android.content.Context
+import com.kyant.backdrop.catalog.data.BoundedFreshCache
 import com.kyant.backdrop.catalog.network.models.FullProfileResponse
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -12,6 +13,11 @@ internal data class CachedProfileSnapshot(
 )
 
 internal class ProfileCacheStore(context: Context) {
+    private companion object {
+        const val MemoryEntryLimit = 32
+        val memory = BoundedFreshCache<FullProfileResponse>(MemoryEntryLimit)
+    }
+
     private val prefs = context.applicationContext.getSharedPreferences(
         "vormex_profile_cache",
         Context.MODE_PRIVATE
@@ -29,6 +35,9 @@ internal class ProfileCacheStore(context: Context) {
         maxAgeMillis: Long
     ): CachedProfileSnapshot? {
         val prefix = keyPrefix(cacheOwnerId, targetUserKey)
+        memory.get(prefix, maxAgeMillis)?.let { cached ->
+            return CachedProfileSnapshot(cached.value, cached.cachedAtMillis)
+        }
         val cachedAt = prefs.getLong("${prefix}:cachedAt", 0L)
         if (cachedAt <= 0L || System.currentTimeMillis() - cachedAt > maxAgeMillis) {
             return null
@@ -40,7 +49,9 @@ internal class ProfileCacheStore(context: Context) {
                 profile = json.decodeFromString(rawProfile),
                 cachedAtMillis = cachedAt
             )
-        }.getOrNull()
+        }.getOrNull()?.also { snapshot ->
+            memory.put(prefix, snapshot.profile, snapshot.cachedAtMillis)
+        }
     }
 
     fun put(
@@ -48,17 +59,35 @@ internal class ProfileCacheStore(context: Context) {
         targetUserKey: String,
         profile: FullProfileResponse
     ) {
-        val prefix = keyPrefix(cacheOwnerId, targetUserKey)
+        putAliases(cacheOwnerId, listOf(targetUserKey), profile)
+    }
+
+    fun putAliases(
+        cacheOwnerId: String,
+        targetUserKeys: Collection<String>,
+        profile: FullProfileResponse
+    ) {
+        val uniqueKeys = targetUserKeys.filter { it.isNotBlank() }.distinct()
+        if (uniqueKeys.isEmpty()) return
+
         runCatching {
-            prefs.edit()
-                .putString("${prefix}:profile", json.encodeToString(profile))
-                .putLong("${prefix}:cachedAt", System.currentTimeMillis())
-                .apply()
+            val encodedProfile = json.encodeToString(profile)
+            val cachedAtMillis = System.currentTimeMillis()
+            val editor = prefs.edit()
+            uniqueKeys.forEach { targetUserKey ->
+                val prefix = keyPrefix(cacheOwnerId, targetUserKey)
+                memory.put(prefix, profile, cachedAtMillis)
+                editor
+                    .putString("${prefix}:profile", encodedProfile)
+                    .putLong("${prefix}:cachedAt", cachedAtMillis)
+            }
+            editor.apply()
         }
     }
 
     fun remove(cacheOwnerId: String, targetUserKey: String) {
         val prefix = keyPrefix(cacheOwnerId, targetUserKey)
+        memory.remove(prefix)
         prefs.edit()
             .remove("${prefix}:profile")
             .remove("${prefix}:cachedAt")

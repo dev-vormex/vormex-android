@@ -16,7 +16,6 @@ import com.kyant.backdrop.catalog.ai.VormexAiSurface
 import com.kyant.backdrop.catalog.chat.cache.CachedMessagesSnapshot
 import com.kyant.backdrop.catalog.chat.cache.ChatCacheRepository
 import com.kyant.backdrop.catalog.chat.cache.ChatOutboxEntity
-import com.kyant.backdrop.catalog.chat.cache.ChatOutboxWorker
 import com.kyant.backdrop.catalog.network.ApiClient
 import com.kyant.backdrop.catalog.network.ChatSocketManager
 import com.kyant.backdrop.catalog.network.GroupsApiService
@@ -898,7 +897,6 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                     createdAtEpochMillis = System.currentTimeMillis()
                 )
                 chatCacheRepository.upsertOutboxEntry(entry)
-                ChatOutboxWorker.enqueue(context)
                 val optimisticMessage = chatCacheRepository.outboxEntryToMessage(entry)
                 _uiState.update { state ->
                     state.copy(
@@ -942,7 +940,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                                 }
                             },
                             isUploadingAttachment = false,
-                            attachmentUploadError = error.message
+                            attachmentUploadError = "Attachment not sent. Long-press it and tap Retry."
                         )
                     }
                     persistSelectedConversationSnapshot()
@@ -1007,7 +1005,6 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                     createdAtEpochMillis = System.currentTimeMillis()
                 )
                 chatCacheRepository.upsertOutboxEntry(entry)
-                ChatOutboxWorker.enqueue(context)
                 val optimisticMessage = chatCacheRepository.outboxEntryToMessage(entry)
                 _uiState.update { state ->
                     state.copy(
@@ -1051,7 +1048,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                                     }
                                 },
                                 isUploadingAttachment = false,
-                                attachmentUploadError = error.message
+                                attachmentUploadError = "Attachment not sent. Long-press it and tap Retry."
                             )
                         }
                         persistSelectedConversationSnapshot()
@@ -1187,7 +1184,6 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                     nextAttemptAtEpochMillis = System.currentTimeMillis()
                 )
                 chatCacheRepository.upsertOutboxEntry(failed)
-                ChatOutboxWorker.enqueue(context)
                 return Result.failure(uploadResult.exceptionOrNull() ?: Exception("Upload failed"))
             }
             val upload = uploadResult.getOrThrow()
@@ -1224,7 +1220,6 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                     nextAttemptAtEpochMillis = System.currentTimeMillis()
                 )
             )
-            ChatOutboxWorker.enqueue(context)
         }
         return sendResult
     }
@@ -1350,7 +1345,6 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                 createdAtEpochMillis = System.currentTimeMillis()
             )
             chatCacheRepository.upsertOutboxEntry(entry)
-            ChatOutboxWorker.enqueue(context)
             val optimisticMessage = chatCacheRepository.outboxEntryToMessage(entry)
             _uiState.update { state ->
                 state.copy(
@@ -1391,7 +1385,8 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                                 }
                             },
                             isSending = false,
-                            error = error.message
+                            // Keep the failed optimistic message for an explicit user retry.
+                            error = "Message not sent. Long-press it and tap Retry."
                         )
                     }
                     persistSelectedConversationSnapshot()
@@ -1484,7 +1479,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                                 }
                             },
                             isSending = false,
-                            error = error.message
+                            error = "Message not sent. Long-press it and tap Retry."
                         )
                     }
                     persistSelectedConversationSnapshot()

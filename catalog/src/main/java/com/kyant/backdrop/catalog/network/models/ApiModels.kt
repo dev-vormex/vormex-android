@@ -1395,7 +1395,14 @@ data class DiscoveryVisibilityUpdateRequest(
 
 @Serializable
 data class ProfileViewerContext(
-    val isProfileSaved: Boolean = false
+    val isProfileSaved: Boolean = false,
+    // The lightweight profile payload carries connection state so the app does not
+    // need a second relationship lookup just to paint the profile header.
+    val connectionStatus: String = "none",
+    val connectionId: String? = null,
+    val direction: String? = null,
+    val isFollowing: Boolean = false,
+    val isFollowedBy: Boolean = false
 )
 
 @Serializable
