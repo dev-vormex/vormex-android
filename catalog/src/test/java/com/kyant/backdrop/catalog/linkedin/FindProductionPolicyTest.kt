@@ -13,6 +13,14 @@ import org.junit.Test
 
 class FindProductionPolicyTest {
     @Test
+    fun standardCardsFitTwoColumnsOnA320DpPhone() {
+        val availableWidth = 320 - 24
+        val twoCardsAndGap = (FindPersonCardMinWidthDp * 2) + 10
+        assertTrue(twoCardsAndGap <= availableWidth)
+        assertEquals(0.70f, FindPersonCardAspectRatio, 0.001f)
+    }
+
+    @Test
     fun paginationStopsOnRepeatedCursorOrPageWithNoNewUsers() {
         val repeated = decideFindPage(
             existingUserIds = setOf("a"),
@@ -57,6 +65,23 @@ class FindProductionPolicyTest {
         assertEquals("Ada", PersonInfo(id = "1", name = " Ada ", username = "ada").productionDisplayName())
         assertEquals("ada", PersonInfo(id = "2", name = "  ", username = "ada").productionDisplayName())
         assertEquals("Vormex user", PersonInfo(id = "3", name = "", username = " ").productionDisplayName())
+    }
+
+    @Test
+    fun richCardContentUsesOnlyThePersonSummary() {
+        val content = PersonInfo(
+            id = "1",
+            headline = "Builder and AI enthusiast",
+            bio = "Mentors student founders",
+            college = "NIAT",
+            branch = "CSE",
+            skills = listOf("AWS", " C++ ", "Python")
+        ).productionCardContent()
+
+        assertEquals("Builder and AI enthusiast \u00B7 Mentors student founders", content.headline)
+        assertEquals("NIAT \u00B7 CSE", content.education)
+        assertEquals(listOf("AWS", "C++", "Python"), content.visibleTags)
+        assertEquals(0, content.remainingTags)
     }
 
     @Test

@@ -23,12 +23,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -872,66 +874,93 @@ private fun PersonCardSkeleton(
     shimmerBrush: Brush,
     isLightTheme: Boolean
 ) {
-    
-    Box(
+    BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(16.dp))
+            .aspectRatio(FindPersonCardAspectRatio)
+            .clip(RoundedCornerShape(18.dp))
             .background(if (isLightTheme) Color.Black.copy(alpha = 0.04f) else Color.White.copy(alpha = 0.04f))
-            .padding(10.dp)
     ) {
+        val compactCard = maxWidth < 240.dp
+        val bannerHeight = if (compactCard) maxWidth * 0.24f else (maxWidth * 0.25f).coerceIn(70.dp, 80.dp)
+        val avatarSize = if (compactCard) (maxWidth * 0.32f).coerceIn(48.dp, 58.dp) else (maxWidth * 0.30f).coerceIn(84.dp, 96.dp)
+        val contentTop = bannerHeight + (avatarSize / 2) + if (compactCard) 5.dp else 10.dp
+
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(bannerHeight)
+                .background(if (isLightTheme) Color(0xFFF1F4F7) else Color(0xFF1A2742))
+        )
+
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .offset(y = bannerHeight - (avatarSize / 2))
+                .size(avatarSize)
+                .clip(CircleShape)
+                .background(shimmerBrush)
+        )
+
         Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    start = if (compactCard) 8.dp else 16.dp,
+                    top = contentTop,
+                    end = if (compactCard) 8.dp else 16.dp,
+                    bottom = if (compactCard) 8.dp else 14.dp
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (compactCard) 3.dp else 7.dp)
         ) {
-            // Top row: Avatar + Name
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(shimmerBrush)
-                )
-                
-                Spacer(Modifier.width(8.dp))
-                
-                Column {
+            Box(
+                Modifier
+                    .fillMaxWidth(0.58f)
+                    .height(if (compactCard) 11.dp else 16.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(shimmerBrush)
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth(0.42f)
+                    .height(if (compactCard) 8.dp else 10.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(shimmerBrush)
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth(0.86f)
+                    .height(if (compactCard) 18.dp else 13.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(shimmerBrush)
+            )
+
+            Box(
+                Modifier
+                    .fillMaxWidth(0.55f)
+                    .height(if (compactCard) 9.dp else 11.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(shimmerBrush)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                repeat(if (compactCard) 2 else 3) {
                     Box(
                         Modifier
-                            .width(100.dp)
-                            .height(14.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(shimmerBrush)
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Box(
-                        Modifier
-                            .width(70.dp)
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .width(if (compactCard) 40.dp else 52.dp)
+                            .height(if (compactCard) 18.dp else 22.dp)
+                            .clip(RoundedCornerShape(7.dp))
                             .background(shimmerBrush)
                     )
                 }
             }
-            
-            // Headline
-            Box(
-                Modifier
-                    .fillMaxWidth(0.9f)
-                    .height(12.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(shimmerBrush)
-            )
-            
+
             Spacer(Modifier.weight(1f))
-            
-            // Connect button
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .height(if (compactCard) 34.dp else 40.dp)
+                    .clip(CircleShape)
                     .background(shimmerBrush)
             )
         }
@@ -1040,37 +1069,25 @@ fun PersonCard(
     val imageCrossfadeMs = if (reduceAnimations) 0 else 300
     val displayName = person.productionDisplayName()
     val handle = person.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
-    val subtitle = listOfNotNull(person.college, person.branch).joinToString(" · ")
-    val contextLine = person.headline?.takeIf { it.isNotBlank() }
-        ?: subtitle.takeIf { it.isNotBlank() }
-        ?: person.skills.firstOrNull()?.let { "Skilled in $it" }
-        ?: person.interests.firstOrNull()?.let { "Interested in $it" }
-    val isConnectedSurface = person.isInContacts || person.connectionStatus == "connected"
+    val cardContent = person.productionCardContent()
     val cardSurfaceColor = when {
-        isConnectedSurface && isLightTheme && isGlassTheme -> Color.White.copy(alpha = 0.72f)
-        isConnectedSurface && isLightTheme -> Color(0xFFF2F7FF)
-        isConnectedSurface -> accentColor.copy(alpha = 0.14f)
-        isLightTheme && isGlassTheme -> Color.White.copy(alpha = 0.68f)
-        isLightTheme -> Color(0xFFF8FAFD)
-        else -> Color.White.copy(alpha = 0.06f)
+        isLightTheme && isGlassTheme -> Color.White.copy(alpha = 0.78f)
+        isLightTheme -> Color.White
+        else -> Color(0xFF151515)
     }
     val cardBorderColor = when {
-        isConnectedSurface && isLightTheme -> Color(0xFFC9DAF2)
-        isLightTheme -> Color(0xFFD9E2EF)
-        else -> Color.White.copy(alpha = 0.08f)
+        isLightTheme -> Color(0xFFDCE1E7)
+        else -> Color.White.copy(alpha = 0.10f)
     }
 
-    Box(
+    BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .aspectRatio(1f)
+            .aspectRatio(FindPersonCardAspectRatio)
+            .clip(RoundedCornerShape(18.dp))
             .vormexSurface(
                 backdrop = backdrop,
-                tone = if (person.isInContacts || person.connectionStatus == "connected") {
-                    VormexSurfaceTone.Selected
-                } else {
-                    VormexSurfaceTone.Card
-                },
+                tone = VormexSurfaceTone.Card,
                 cornerRadius = 18.dp,
                 blurRadius = 16.dp,
                 lensRadius = 0.dp,
@@ -1081,110 +1098,230 @@ fun PersonCard(
             )
             .clickable(onClick = onCardClick)
             .semantics { contentDescription = "Open profile ${person.id}" }
-            .padding(10.dp)
     ) {
+        val compactCard = maxWidth < 240.dp
+        val bannerHeight = if (compactCard) maxWidth * 0.24f else (maxWidth * 0.25f).coerceIn(70.dp, 80.dp)
+        val avatarSize = if (compactCard) (maxWidth * 0.32f).coerceIn(48.dp, 58.dp) else (maxWidth * 0.30f).coerceIn(84.dp, 96.dp)
+        val contentTop = bannerHeight + (avatarSize / 2) + if (compactCard) 5.dp else 10.dp
+        val displayedTags = if (compactCard) cardContent.visibleTags.take(2) else cardContent.visibleTags
+        val hiddenTagCount = cardContent.remainingTags + (cardContent.visibleTags.size - displayedTags.size)
+
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(bannerHeight)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            if (isLightTheme) Color(0xFFF0F3F6) else Color(0xFF17233D),
+                            if (isLightTheme) Color(0xFFF8F9FA) else Color(0xFF1E2E50),
+                            if (isLightTheme) Color(0xFFF0F3F6) else Color(0xFF17233D)
+                        )
+                    )
+                )
+        ) {
+            if (!person.bannerImageUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(person.bannerImageUrl)
+                        .size(if (compactCard) 320 else 640, if (compactCard) 120 else 240)
+                        .crossfade(imageCrossfadeMs)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .offset(y = bannerHeight - (avatarSize / 2)),
+            contentAlignment = Alignment.BottomEnd
+        ) {
+            Box(
+                Modifier
+                    .size(avatarSize + 6.dp)
+                    .clip(CircleShape)
+                    .background(if (isLightTheme) Color.White else Color(0xFF15181D))
+                    .padding(3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(accentColor.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (!person.profileImage.isNullOrBlank()) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(LocalContext.current)
+                                .data(person.profileImage)
+                                .size(if (compactCard) 112 else 192)
+                                .crossfade(imageCrossfadeMs)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .build(),
+                            contentDescription = "Profile",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().clip(CircleShape)
+                        )
+                    } else {
+                        val initials = displayName
+                            .split(" ")
+                            .mapNotNull { it.firstOrNull()?.uppercase() }
+                            .take(2)
+                            .joinToString("")
+                        BasicText(
+                            initials,
+                            style = TextStyle(
+                                accentColor,
+                                if (compactCard) 13.sp else 20.sp,
+                                FontWeight.SemiBold
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (person.isOnline) {
+                Box(
+                    Modifier
+                        .size(if (compactCard) 13.dp else 18.dp)
+                        .clip(CircleShape)
+                        .background(if (isLightTheme) Color.White else Color(0xFF15181D))
+                        .padding(2.dp)
+                ) {
+                    Box(Modifier.fillMaxSize().clip(CircleShape).background(Color(0xFF22C55E)))
+                }
+            }
+        }
+
         Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(7.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    start = if (compactCard) 8.dp else 16.dp,
+                    top = contentTop,
+                    end = if (compactCard) 8.dp else 16.dp,
+                    bottom = if (compactCard) 8.dp else 14.dp
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (compactCard) 2.dp else 7.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
             ) {
-                Box(contentAlignment = Alignment.BottomEnd) {
-                    Box(
-                        Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(accentColor.copy(alpha = 0.12f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (!person.profileImage.isNullOrEmpty()) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(person.profileImage)
-                                    .crossfade(imageCrossfadeMs)
-                                    .build(),
-                                contentDescription = "Profile",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(CircleShape)
-                            )
-                        } else {
-                            val initials = displayName
-                                .split(" ")
-                                .mapNotNull { it.firstOrNull()?.uppercase() }
-                                .take(2)
-                                .joinToString("")
-                            BasicText(
-                                initials,
-                                style = TextStyle(accentColor, 14.sp, FontWeight.SemiBold)
-                            )
-                        }
-                    }
-
-                    if (person.isOnline) {
-                        Box(
-                            Modifier
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .background(if (isLightTheme) Color.White else Color(0xFF15181D))
-                                .padding(2.dp)
-                        ) {
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF22C55E))
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.width(10.dp))
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        BasicText(
-                            displayName,
-                            style = TextStyle(contentColor, 14.sp, FontWeight.SemiBold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        VerificationBadge(
-                            verified = person.hasVerificationBadge(),
-                            badgeStyle = person.verificationBadgeStyle(),
-                            size = VerificationBadgeSize.Small
-                        )
-                    }
-
-                    handle?.let { line ->
-                        BasicText(
-                            line,
-                            style = TextStyle(contentColor.copy(alpha = 0.58f), 11.sp, FontWeight.Medium),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
+                BasicText(
+                    displayName,
+                    style = TextStyle(
+                        contentColor,
+                        if (compactCard) 11.sp else 16.sp,
+                        FontWeight.Bold
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(Modifier.width(4.dp))
+                VerificationBadge(
+                    verified = person.hasVerificationBadge(),
+                    badgeStyle = person.verificationBadgeStyle(),
+                    size = VerificationBadgeSize.Small
+                )
             }
 
-            if (!contextLine.isNullOrBlank()) {
+            handle?.let { line ->
                 BasicText(
-                    contextLine,
-                    style = TextStyle(contentColor.copy(alpha = 0.66f), 11.sp),
+                    line,
+                    style = TextStyle(
+                        contentColor.copy(alpha = 0.58f),
+                        if (compactCard) 8.sp else 11.sp,
+                        FontWeight.Medium
+                    ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            if (cardContent.headline.isNotBlank()) {
+                BasicText(
+                    cardContent.headline,
+                    style = TextStyle(
+                        contentColor.copy(alpha = 0.76f),
+                        if (compactCard) 9.sp else 13.sp,
+                        FontWeight.Normal
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (cardContent.education.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    androidx.compose.foundation.Image(
+                        painter = painterResource(R.drawable.ic_education),
+                        contentDescription = null,
+                        modifier = Modifier.size(if (compactCard) 10.dp else 14.dp),
+                        colorFilter = ColorFilter.tint(contentColor.copy(alpha = 0.52f))
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    BasicText(
+                        cardContent.education,
+                        style = TextStyle(
+                            contentColor.copy(alpha = 0.58f),
+                            if (compactCard) 8.sp else 12.sp,
+                            FontWeight.Medium
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (displayedTags.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    displayedTags.forEachIndexed { index, tag ->
+                        if (index > 0) Spacer(Modifier.width(4.dp))
+                        SkillChip(text = tag, contentColor = contentColor, accentColor = accentColor, compact = compactCard)
+                    }
+                    if (hiddenTagCount > 0) {
+                        Spacer(Modifier.width(4.dp))
+                        SkillChip(text = "+$hiddenTagCount", contentColor = contentColor, accentColor = accentColor, compact = compactCard)
+                    }
+                }
+            }
+
+            if (person.mutualConnections > 0) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.foundation.Image(
+                        painter = painterResource(R.drawable.ic_users),
+                        contentDescription = null,
+                        modifier = Modifier.size(if (compactCard) 10.dp else 14.dp),
+                        colorFilter = ColorFilter.tint(contentColor.copy(alpha = 0.52f))
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    BasicText(
+                        "${person.mutualConnections} mutual ${if (person.mutualConnections == 1) "connection" else "connections"}",
+                        style = TextStyle(contentColor.copy(alpha = 0.58f), if (compactCard) 8.sp else 12.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             Spacer(Modifier.weight(1f))
@@ -1194,6 +1331,8 @@ fun PersonCard(
                 contentColor = contentColor,
                 accentColor = accentColor,
                 isLoading = isActionInProgress,
+                portrait = true,
+                compact = compactCard,
                 onConnect = onConnect
             )
         }
@@ -1201,20 +1340,31 @@ fun PersonCard(
 }
 
 @Composable
-private fun SkillChip(text: String, contentColor: Color, accentColor: Color) {
+private fun SkillChip(
+    text: String,
+    contentColor: Color,
+    accentColor: Color,
+    compact: Boolean = false
+) {
     Box(
         Modifier
+            .widthIn(max = if (compact) 44.dp else 68.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(accentColor.copy(alpha = 0.08f))
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .padding(
+                horizontal = if (compact) 5.dp else 8.dp,
+                vertical = if (compact) 2.dp else 4.dp
+            )
     ) {
         BasicText(
             text,
             style = TextStyle(
                 color = contentColor.copy(alpha = 0.72f),
-                fontSize = 10.sp,
+                fontSize = if (compact) 8.sp else 10.sp,
                 fontWeight = FontWeight.Medium
-            )
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -1240,35 +1390,75 @@ private fun ConnectionButton(
     contentColor: Color,
     accentColor: Color,
     isLoading: Boolean,
+    portrait: Boolean = false,
+    compact: Boolean = false,
     onConnect: () -> Unit
 ) {
-    val (text, bgColor, textColor, enabled) = when (status) {
-        "connected" -> listOf("Connected", contentColor.copy(alpha = 0.10f), contentColor.copy(alpha = 0.56f), false)
-        "pending_sent" -> listOf("Requested", Color(0xFFF59E0B).copy(alpha = 0.18f), Color(0xFFD97706), false)
-        "pending_received" -> listOf("Accept", Color(0xFF22C55E).copy(alpha = 0.18f), Color(0xFF15803D), true)
-        else -> listOf("Connect", accentColor.copy(alpha = 0.18f), accentColor, true)
+    val text = when (status) {
+        "connected" -> "Connected"
+        "pending_sent" -> "Requested"
+        "pending_received" -> "Accept"
+        else -> "Connect"
     }
+    val textColor = when (status) {
+        "connected" -> contentColor.copy(alpha = 0.58f)
+        "pending_sent" -> Color(0xFFD97706)
+        "pending_received" -> Color(0xFF15803D)
+        else -> accentColor
+    }
+    val bgColor = when (status) {
+        "connected" -> contentColor.copy(alpha = 0.035f)
+        "pending_sent" -> Color(0xFFF59E0B).copy(alpha = 0.10f)
+        "pending_received" -> Color(0xFF22C55E).copy(alpha = 0.10f)
+        else -> Color.Transparent
+    }
+    val borderColor = when (status) {
+        "connected" -> contentColor.copy(alpha = 0.16f)
+        "pending_sent" -> Color(0xFFF59E0B).copy(alpha = 0.55f)
+        "pending_received" -> Color(0xFF22C55E).copy(alpha = 0.55f)
+        else -> accentColor
+    }
+    val enabled = status == "none" || status == "pending_received"
+    val buttonShape = if (portrait) CircleShape else RoundedCornerShape(12.dp)
     
     Box(
         Modifier
             .fillMaxWidth()
-            .height(34.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(bgColor as Color)
-            .clickable(enabled = enabled as Boolean && !isLoading, onClick = onConnect),
+            .height(if (portrait && !compact) 40.dp else 34.dp)
+            .clip(buttonShape)
+            .background(bgColor)
+            .border(1.dp, borderColor, buttonShape)
+            .clickable(enabled = enabled && !isLoading, onClick = onConnect),
         contentAlignment = Alignment.Center
     ) {
         if (isLoading) {
             CircularProgressIndicator(
                 modifier = Modifier.size(16.dp),
-                color = textColor as Color,
+                color = textColor,
                 strokeWidth = 2.dp
             )
         } else {
-            BasicText(
-                text as String,
-                style = TextStyle(textColor as Color, 12.sp, FontWeight.SemiBold)
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (portrait) {
+                    androidx.compose.foundation.Image(
+                        painter = painterResource(
+                            if (status == "pending_received") R.drawable.ic_check else R.drawable.ic_users
+                        ),
+                        contentDescription = null,
+                        modifier = Modifier.size(if (compact) 13.dp else 17.dp),
+                        colorFilter = ColorFilter.tint(textColor)
+                    )
+                    Spacer(Modifier.width(if (compact) 4.dp else 7.dp))
+                }
+                BasicText(
+                    text,
+                    style = TextStyle(
+                        textColor,
+                        if (compact) 10.sp else if (portrait) 14.sp else 12.sp,
+                        FontWeight.SemiBold
+                    )
+                )
+            }
         }
     }
 }
@@ -1727,7 +1917,7 @@ private fun AllPeopleContent(
     val normalizedQuery = searchQuery.trim().lowercase()
     val searchActive = normalizedQuery.length >= 2
     val displayedPeople = people
-    val gridColumns = GridCells.Adaptive(minSize = 150.dp)
+    val gridColumns = GridCells.Adaptive(minSize = FindPersonCardMinWidthDp.dp)
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     val searchListState = rememberLazyListState()
     val shouldLoadMoreGrid by remember(gridState, displayedPeople.size, hasMore) {
@@ -4148,7 +4338,7 @@ private fun PeopleGridContent(
     when {
         isLoading && !isRefreshing -> {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 150.dp),
+                columns = GridCells.Adaptive(minSize = FindPersonCardMinWidthDp.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize()
@@ -4190,7 +4380,7 @@ private fun PeopleGridContent(
             ) {
                 LazyVerticalGrid(
                     state = recommendationGridState,
-                    columns = GridCells.Adaptive(minSize = 150.dp),
+                    columns = GridCells.Adaptive(minSize = FindPersonCardMinWidthDp.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 80.dp),
