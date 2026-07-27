@@ -5,6 +5,7 @@ import android.location.Geocoder
 import android.net.Uri
 import android.os.Build
 import android.provider.ContactsContract
+import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -20,6 +21,8 @@ import com.kyant.backdrop.catalog.network.models.NearbyUser
 import com.kyant.backdrop.catalog.network.models.NearbyUserLocation
 import com.kyant.backdrop.catalog.network.models.PendingConnectionRequest
 import com.kyant.backdrop.catalog.network.models.PersonInfo
+import com.kyant.backdrop.catalog.network.models.PersonRelationship
+import com.kyant.backdrop.catalog.network.models.canonicalRelationship
 import com.kyant.backdrop.catalog.network.models.PeopleYouKnowImportContact
 import com.kyant.backdrop.catalog.network.models.PeopleYouKnowInvite
 import com.kyant.backdrop.catalog.network.models.PeopleYouKnowResponse
@@ -96,6 +99,7 @@ data class FindPeopleUiState(
     val hasMoreAllPeople: Boolean = false,
     val allPeopleNextCursor: String? = null,
     val totalPeopleCount: Int = 0,
+    val recentSearches: List<String> = emptyList(),
     val allPeopleDisplayMode: AllPeopleDisplayMode = AllPeopleDisplayMode.TWO_PER_ROW,
     
     // Filters
@@ -108,7 +112,7 @@ data class FindPeopleUiState(
     val selectedAvailability: String? = null,
     val verifiedOnly: Boolean = false,
     val discoveryRadiusKm: Int? = null,
-    val discoveryScope: DiscoveryScope = DiscoveryScope.LOCAL,
+    val discoveryScope: DiscoveryScope = DiscoveryScope.GLOBAL,
     val isDiscoveryPremiumUnlocked: Boolean = false,
     val isFilterExpanded: Boolean = false,
     
@@ -202,8 +206,7 @@ private fun FindPeopleUiState.hasPremiumDiscoveryFilters(): Boolean {
         selectedIntent != null ||
         selectedAvailability != null ||
         verifiedOnly ||
-        discoveryRadiusKm != null ||
-        discoveryScope == DiscoveryScope.GLOBAL
+        discoveryRadiusKm != null
 }
 
 private fun FindPeopleUiState.withPremiumDiscoveryLocked(): FindPeopleUiState {
@@ -213,7 +216,6 @@ private fun FindPeopleUiState.withPremiumDiscoveryLocked(): FindPeopleUiState {
         selectedAvailability = null,
         verifiedOnly = false,
         discoveryRadiusKm = null,
-        discoveryScope = DiscoveryScope.LOCAL,
         isDiscoveryPremiumUnlocked = false,
         canRewindSuggestionPass = false,
         savedDiscoverySearches = emptyList()
@@ -242,6 +244,9 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
     val uiState: StateFlow<FindPeopleUiState> = _uiState.asStateFlow()
     
     private var searchJob: Job? = null
+    private var allPeopleNetworkJob: Job? = null
+    private var firstContentTrace: FindProfileTrace.Span? =
+        FindProfileTrace.start("find_first_content")
     private val dataTtlMillis = VormexPerformancePolicy.FindPeopleDataTtlMillis
     private val searchResultsTtlMillis = VormexPerformancePolicy.SearchResultsTtlMillis
     private val nearbyTtlMillis = VormexPerformancePolicy.NearbyPeopleTtlMillis
@@ -281,11 +286,32 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
     private val maxAllPeopleCacheEntries = 24
     private val smartMatchRequestsInFlight = mutableSetOf<SmartMatchFilter>()
     private val allPeopleRequestsInFlight = mutableSetOf<String>()
+    private val requestedCursorsByQuery = mutableMapOf<String, MutableSet<String>>()
     private val nearbyRequestsInFlight = mutableSetOf<String>()
     private var lastNearbyKey: String? = null
     private var rankingProfile = FindPeopleRankingProfile(
         learnedSignals = loadLearnedConnectionSignals()
     )
+
+    init {
+        viewModelScope.launch {
+            RelationshipStore.relationships.collect { relationships ->
+                relationships.forEach { (userId, relationship) ->
+                    updatePersonConnectionStatus(
+                        userId = userId,
+                        status = relationship.status,
+                        connectionId = relationship.connectionId,
+                        publish = false
+                    )
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ownerId = ApiClient.getCurrentUserId(context)
+            val recent = FindPeopleCacheStore.readRecentSearches(context, ownerId)
+            _uiState.value = _uiState.value.copy(recentSearches = recent)
+        }
+    }
 
     private data class CachedPeopleResult(
         val people: List<PersonInfo>,
@@ -298,18 +324,10 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
     
     fun prefetchInitialData(forceRefresh: Boolean = false) {
         ensureFindSurfaceLoaded(forceRefresh = forceRefresh)
-        viewModelScope.launch {
-            delay(700)
-            ensureVariableRewardsLoaded(forceRefresh = forceRefresh)
-        }
     }
 
     fun ensureFindSurfaceLoaded(forceRefresh: Boolean = false) {
-        loadDiscoveryPremiumState(forceRefresh = forceRefresh)
         ensureTabDataLoaded(_uiState.value.selectedTab, forceRefresh = forceRefresh)
-        loadRankingProfile(forceRefresh = forceRefresh)
-        loadStreakData(forceRefresh = forceRefresh)
-        loadPendingConnectionRequests(forceRefresh = forceRefresh)
     }
 
     fun refreshDiscoveryPremiumState() {
@@ -321,7 +339,6 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
             FindPeopleTab.PEOPLE_YOU_KNOW -> loadPeopleYouKnow(forceRefresh = forceRefresh)
             FindPeopleTab.SMART_MATCHES -> loadSmartMatches(forceRefresh = forceRefresh)
             FindPeopleTab.ALL_PEOPLE -> {
-                loadFilterOptions(forceRefresh = forceRefresh)
                 loadAllPeople(resetPage = true, forceRefresh = forceRefresh)
             }
             FindPeopleTab.FOR_YOU -> loadSuggestions(forceRefresh = forceRefresh)
@@ -332,6 +349,13 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
 
     fun ensureVariableRewardsLoaded(forceRefresh: Boolean = false) {
         loadVariableRewards(forceRefresh = forceRefresh)
+    }
+
+    fun ensureSupportingDataLoaded(forceRefresh: Boolean = false) {
+        loadDiscoveryPremiumState(forceRefresh = forceRefresh)
+        loadStreakData(forceRefresh = forceRefresh)
+        loadPendingConnectionRequests(forceRefresh = forceRefresh)
+        ensureVariableRewardsLoaded(forceRefresh = forceRefresh)
     }
 
     // ==================== Personalized Find Ranking ====================
@@ -1031,11 +1055,22 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
         
         // Debounce search
         searchJob?.cancel()
+        allPeopleNetworkJob?.cancel()
         searchJob = viewModelScope.launch {
             delay(VormexPerformancePolicy.SearchDebounceMillis)
+            if (query.trim().length == 1) {
+                _uiState.value = _uiState.value.copy(
+                    allPeople = emptyList(),
+                    isLoadingAllPeople = false,
+                    allPeopleError = null,
+                    hasMoreAllPeople = false,
+                    allPeopleNextCursor = null
+                )
+                return@launch
+            }
             loadAllPeople(
                 resetPage = true,
-                forceRefresh = query.isNotBlank()
+                forceRefresh = false
             )
         }
     }
@@ -1094,7 +1129,6 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
     }
 
     fun setDiscoveryScope(scope: DiscoveryScope) {
-        if (scope == DiscoveryScope.GLOBAL && !requireDiscoveryPremium()) return
         if (_uiState.value.discoveryScope == scope) return
         _uiState.value = _uiState.value.copy(discoveryScope = scope)
         loadAllPeople(resetPage = true, forceRefresh = true)
@@ -1115,13 +1149,17 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
             selectedAvailability = null,
             verifiedOnly = false,
             discoveryRadiusKm = null,
-            discoveryScope = DiscoveryScope.LOCAL
+            discoveryScope = DiscoveryScope.GLOBAL
         )
         loadAllPeople(resetPage = true, forceRefresh = true)
     }
     
     fun toggleFilterExpanded() {
         val state = _uiState.value
+        if (!state.isFilterExpanded && state.searchQuery.isBlank()) {
+            loadFilterOptions()
+            loadDiscoveryPremiumState()
+        }
         _uiState.value = state.copy(
             isFilterExpanded = if (state.searchQuery.isNotBlank()) false else !state.isFilterExpanded
         )
@@ -1136,6 +1174,9 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
         val queryKey = buildAllPeopleQueryKey(state)
         val cached = allPeopleCache[queryKey]
         val previousPage = state.allPeoplePage
+        val page = pageOverride ?: if (resetPage) 1 else state.allPeoplePage
+        val cursor = if (resetPage) null else state.allPeopleNextCursor
+        val cursorToken = cursor ?: "__first__"
 
         if (resetPage && !forceRefresh && cached != null && isFresh(cached.loadedAt, searchResultsTtlMillis)) {
             val rankedCachedPeople = rankPeople(cached.people)
@@ -1148,13 +1189,20 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
                 allPeoplePage = cached.page,
                 allPeopleNextCursor = cached.nextCursor
             )
+            firstContentTrace?.stop("success", "memory", rankedCachedPeople.size)
+            firstContentTrace = null
             return
         }
-        if (!allPeopleRequestsInFlight.add(queryKey)) return
+        if (resetPage) requestedCursorsByQuery.remove(queryKey)
+        val requestedCursors = requestedCursorsByQuery.getOrPut(queryKey) { mutableSetOf() }
+        if (!requestedCursors.add(cursorToken)) return
+        if (!allPeopleRequestsInFlight.add(queryKey)) {
+            requestedCursors.remove(cursorToken)
+            return
+        }
 
-        viewModelScope.launch {
-            val page = pageOverride ?: if (resetPage) 1 else state.allPeoplePage
-            val cursor = if (resetPage) null else state.allPeopleNextCursor
+        var networkTrace: FindProfileTrace.Span? = null
+        val requestJob = viewModelScope.launch {
             val cacheOwnerId = ApiClient.getCurrentUserId(context)
             val cachedFromDisk = if (resetPage && !forceRefresh && cached == null) {
                 withContext(Dispatchers.IO) {
@@ -1189,6 +1237,8 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
                     allPeoplePage = cachedFromDisk.page,
                     allPeopleNextCursor = cachedFromDisk.nextCursor
                 )
+                firstContentTrace?.stop("success", "room", rankedCachedPeople.size)
+                firstContentTrace = null
             }
             
             _uiState.value = _uiState.value.copy(
@@ -1199,66 +1249,89 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
             )
             
             val currentState = _uiState.value
-            val search = currentState.searchQuery.trim().takeIf { it.isNotBlank() }
-            val limit = when {
-                search != null -> 30
-                currentState.selectedCollege != null ||
-                    currentState.selectedBranch != null ||
-                    currentState.selectedGraduationYear != null ||
-                    currentState.selectedSkillLevel != null ||
-                    currentState.selectedIntent != null ||
-                    currentState.selectedAvailability != null ||
-                    currentState.verifiedOnly ||
-                    currentState.discoveryRadiusKm != null ||
-                    currentState.discoveryScope == DiscoveryScope.GLOBAL -> 32
-                else -> 40
-            }
-            ApiClient.getPeople(
-                context = context,
-                search = search,
-                college = currentState.selectedCollege,
-                branch = currentState.selectedBranch,
-                graduationYear = currentState.selectedGraduationYear,
-                skillLevel = currentState.selectedSkillLevel.takeIf { currentState.isDiscoveryPremiumUnlocked },
-                intent = currentState.selectedIntent.takeIf { currentState.isDiscoveryPremiumUnlocked },
-                availability = currentState.selectedAvailability.takeIf { currentState.isDiscoveryPremiumUnlocked },
-                verifiedOnly = currentState.isDiscoveryPremiumUnlocked && currentState.verifiedOnly,
-                radiusKm = currentState.discoveryRadiusKm.takeIf {
-                    currentState.isDiscoveryPremiumUnlocked &&
-                        currentState.currentLat != null &&
-                        currentState.currentLng != null
-                },
-                lat = currentState.currentLat.takeIf {
-                    currentState.isDiscoveryPremiumUnlocked && currentState.discoveryRadiusKm != null
-                },
-                lng = currentState.currentLng.takeIf {
-                    currentState.isDiscoveryPremiumUnlocked && currentState.discoveryRadiusKm != null
-                },
-                scope = if (currentState.isDiscoveryPremiumUnlocked) {
-                    currentState.discoveryScope.name.lowercase(Locale.getDefault())
-                } else {
-                    null
-                },
-                page = page,
-                limit = limit,
-                cursor = cursor,
-                includeTotal = false,
-                includeMutuals = false
+            val search = currentState.searchQuery.trim().takeIf { it.length >= 2 }
+            val useFindV2 = FindRemoteConfig.isEnabled(context)
+            networkTrace = FindProfileTrace.start(
+                if (search != null) "find_search_results" else "find_browse_page",
+                mapOf(
+                    "page" to page.toString(),
+                    "path" to if (useFindV2) "v2" else "compat"
+                )
             )
+            val request = if (search != null && useFindV2) {
+                ApiClient.searchPeople(
+                    context = context,
+                    query = search,
+                    cursor = cursor,
+                    limit = 20
+                )
+            } else {
+                ApiClient.getPeople(
+                    context = context,
+                    search = search,
+                    college = currentState.selectedCollege,
+                    branch = currentState.selectedBranch,
+                    graduationYear = currentState.selectedGraduationYear,
+                    skillLevel = currentState.selectedSkillLevel.takeIf { currentState.isDiscoveryPremiumUnlocked },
+                    intent = currentState.selectedIntent.takeIf { currentState.isDiscoveryPremiumUnlocked },
+                    availability = currentState.selectedAvailability.takeIf { currentState.isDiscoveryPremiumUnlocked },
+                    verifiedOnly = currentState.isDiscoveryPremiumUnlocked && currentState.verifiedOnly,
+                    radiusKm = currentState.discoveryRadiusKm.takeIf {
+                        currentState.isDiscoveryPremiumUnlocked &&
+                            currentState.currentLat != null &&
+                            currentState.currentLng != null
+                    },
+                    lat = currentState.currentLat.takeIf {
+                        currentState.isDiscoveryPremiumUnlocked && currentState.discoveryRadiusKm != null
+                    },
+                    lng = currentState.currentLng.takeIf {
+                        currentState.isDiscoveryPremiumUnlocked && currentState.discoveryRadiusKm != null
+                    },
+                    scope = currentState.discoveryScope.name.lowercase(Locale.getDefault()),
+                    page = page,
+                    limit = if (search != null) 20 else 30,
+                    cursor = cursor,
+                    includeTotal = false,
+                    includeMutuals = false
+                )
+            }
+            request
                 .onSuccess { response ->
+                    networkTrace?.stop("success", "network", response.people.size)
+                    firstContentTrace?.stop("success", "network", response.people.size)
+                    firstContentTrace = null
+                    if (resetPage && search != null) {
+                        launch(Dispatchers.IO) {
+                            val ownerId = ApiClient.getCurrentUserId(context)
+                            FindPeopleCacheStore.recordRecentSearch(context, ownerId, search)
+                            val recent = FindPeopleCacheStore.readRecentSearches(context, ownerId)
+                            _uiState.value = _uiState.value.copy(recentSearches = recent)
+                        }
+                    }
                     val rankedPeople = rankPeople(response.people)
+                    val priorPeople = if (resetPage) emptyList() else _uiState.value.allPeople
+                    val pageDecision = decideFindPage(
+                        existingUserIds = priorPeople.map { it.id }.toSet(),
+                        incomingUserIds = rankedPeople.map { it.id },
+                        previousCursor = cursor,
+                        serverNextCursor = response.nextCursor,
+                        serverHasMore = response.hasMore,
+                        isFirstPage = resetPage
+                    )
                     val newPeople = if (resetPage) {
                         rankedPeople
                     } else {
-                        rankPeople(mergePeople(_uiState.value.allPeople, rankedPeople))
+                        rankPeople(mergePeople(priorPeople, rankedPeople))
                     }
+                    val safeNextCursor = pageDecision.nextCursor
+                    val canContinue = pageDecision.hasMore
                     val loadedAt = System.currentTimeMillis()
                     allPeopleCache[queryKey] = CachedPeopleResult(
                         people = newPeople,
                         total = response.total.takeIf { it > 0 } ?: newPeople.size,
-                        hasMore = response.hasMore,
+                        hasMore = canContinue,
                         page = page,
-                        nextCursor = response.nextCursor,
+                        nextCursor = safeNextCursor,
                         loadedAt = loadedAt
                     )
                     trimAllPeopleCache()
@@ -1271,9 +1344,9 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
                                 queryKey = queryKey,
                                 people = newPeople,
                                 total = response.total.takeIf { it > 0 } ?: newPeople.size,
-                                hasMore = response.hasMore,
+                                hasMore = canContinue,
                                 page = page,
-                                nextCursor = response.nextCursor
+                                nextCursor = safeNextCursor
                             )
                         }
                     }
@@ -1281,14 +1354,20 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
                         _uiState.value = _uiState.value.copy(
                             allPeople = newPeople,
                             isLoadingAllPeople = false,
-                            hasMoreAllPeople = response.hasMore,
+                            hasMoreAllPeople = canContinue,
                             totalPeopleCount = response.total.takeIf { it > 0 } ?: newPeople.size,
                             allPeoplePage = page,
-                            allPeopleNextCursor = response.nextCursor
+                            allPeopleNextCursor = safeNextCursor
                         )
                     }
                 }
                 .onFailure { e ->
+                    networkTrace?.stop("error")
+                    if (_uiState.value.allPeople.isEmpty()) {
+                        firstContentTrace?.stop("error")
+                        firstContentTrace = null
+                    }
+                    requestedCursorsByQuery[queryKey]?.remove(cursorToken)
                     if (buildAllPeopleQueryKey(_uiState.value) == queryKey) {
                         val hasVisiblePeople = _uiState.value.allPeople.isNotEmpty()
                         _uiState.value = _uiState.value.copy(
@@ -1300,6 +1379,14 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
                 }
             allPeopleRequestsInFlight.remove(queryKey)
         }
+        requestJob.invokeOnCompletion { cause ->
+            allPeopleRequestsInFlight.remove(queryKey)
+            if (cause != null) {
+                networkTrace?.stop("cancelled")
+                requestedCursorsByQuery[queryKey]?.remove(cursorToken)
+            }
+        }
+        if (resetPage) allPeopleNetworkJob = requestJob
     }
     
     fun loadMorePeople() {
@@ -1542,7 +1629,7 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
             selectedAvailability = filters["availability"],
             verifiedOnly = filters["verifiedOnly"].toBoolean(),
             discoveryRadiusKm = filters["radiusKm"]?.toIntOrNull(),
-            discoveryScope = if (filters["scope"] == "global") DiscoveryScope.GLOBAL else DiscoveryScope.LOCAL,
+            discoveryScope = if (filters["scope"] == "local") DiscoveryScope.LOCAL else DiscoveryScope.GLOBAL,
             isFilterExpanded = false,
             savedDiscoverySearchMessage = null
         )
@@ -1831,29 +1918,60 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
     }
     
     // ==================== Connection Actions ====================
+
+    fun performConnectionAction(userId: String) {
+        val person = findPersonById(userId) ?: return
+        val relationship = person.relationship ?: PersonRelationship(
+            status = person.connectionStatus,
+            connectionId = person.connectionId
+        )
+        when (relationship.status) {
+            "none" -> sendConnectionRequest(userId)
+            "pending_received" -> {
+                val connectionId = relationship.connectionId
+                    ?: _uiState.value.pendingConnectionRequests
+                        .firstOrNull { it.user.id == userId }
+                        ?.id
+                if (connectionId != null) acceptConnection(userId, connectionId)
+            }
+            "pending_sent", "connected" -> Unit
+            else -> sendConnectionRequest(userId)
+        }
+    }
     
     fun sendConnectionRequest(userId: String) {
         if (_uiState.value.connectionActionInProgress.contains(userId)) return
         
         val oldStreak = _uiState.value.connectionStreak
         val requestedPerson = findPersonById(userId)
+        val previousRelationship = requestedPerson?.relationship ?: PersonRelationship(
+            status = requestedPerson?.connectionStatus ?: "none",
+            connectionId = requestedPerson?.connectionId
+        )
+        updatePersonConnectionStatus(userId, "pending_sent", null)
         
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
                 connectionActionInProgress = _uiState.value.connectionActionInProgress + userId
             )
             
-            ApiClient.sendConnectionRequest(context, userId)
-                .onSuccess {
+            val actionTrace = FindProfileTrace.start(
+                "find_connection_action",
+                mapOf("action" to "send")
+            )
+            val result = ApiClient.sendConnectionRequest(context, userId)
+            result
+                .onSuccess { response ->
                     // Clear all errors AND start 24-hour cooldown on successful connection
                     dismissErrorsWithCooldown()
                     
                     rememberConnectionRequestPreference(requestedPerson)
-                    updatePersonConnectionStatus(userId, "pending_sent")
+                    val relationship = response.canonicalRelationship("pending_sent")
+                    updatePersonConnectionStatus(userId, relationship.status, relationship.connectionId)
                     
                     // Refresh streaks from backend (backend tracks connection requests)
-                    ApiClient.getStreaks(context)
-                        .onSuccess { streakData ->
+                    launch {
+                        ApiClient.getStreaks(context).onSuccess { streakData ->
                             val isNewMilestone = checkForNewMilestone(oldStreak, streakData.connectionStreak)
                             _uiState.value = _uiState.value.copy(
                                 connectionStreak = streakData.connectionStreak,
@@ -1861,10 +1979,21 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
                                 isNewStreakMilestone = isNewMilestone
                             )
                         }
+                    }
                 }
-                .onFailure {
-                    // Handle error
+                .onFailure { error ->
+                    updatePersonConnectionStatus(
+                        userId,
+                        previousRelationship.status,
+                        previousRelationship.connectionId
+                    )
+                    Toast.makeText(
+                        context,
+                        error.message ?: "Could not connect. Tap Connect to retry.",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
+            actionTrace.stop(if (result.isSuccess) "success" else "error")
             
             _uiState.value = _uiState.value.copy(
                 connectionActionInProgress = _uiState.value.connectionActionInProgress - userId
@@ -1879,7 +2008,7 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
         )
     }
     
-    private fun findPersonById(userId: String): PersonInfo? {
+    fun findPersonById(userId: String): PersonInfo? {
         // Search all lists for the person
         _uiState.value.peopleYouKnowMatches.find { it.id == userId }?.let { return it }
         _uiState.value.allPeople.find { it.id == userId }?.let { return it }
@@ -1901,6 +2030,8 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
                 isOnline = false,
                 mutualConnections = 0,
                 connectionStatus = "pending_received",
+                connectionId = it.id,
+                relationship = PersonRelationship("pending_received", it.id),
                 isPremium = it.user.isPremium,
                 profileBoostActive = it.user.profileBoostActive,
                 profileBoostEndsAt = it.user.profileBoostEndsAt,
@@ -1957,16 +2088,30 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
     fun cancelConnectionRequest(userId: String, connectionId: String) {
         if (_uiState.value.connectionActionInProgress.contains(userId)) return
         
+        val previous = findPersonById(userId)?.relationship
+            ?: PersonRelationship("pending_sent", connectionId)
+        updatePersonConnectionStatus(userId, "none", null)
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
                 connectionActionInProgress = _uiState.value.connectionActionInProgress + userId
             )
             
-            ApiClient.cancelConnectionRequest(context, connectionId)
-                .onSuccess {
-                    updatePersonConnectionStatus(userId, "none")
+            val actionTrace = FindProfileTrace.start(
+                "find_connection_action",
+                mapOf("action" to "cancel")
+            )
+            val result = ApiClient.cancelConnectionRequest(context, connectionId)
+            result
+                .onSuccess { response ->
+                    val relationship = response.canonicalRelationship("none")
+                    updatePersonConnectionStatus(userId, relationship.status, relationship.connectionId)
                     removePendingConnectionRequest(connectionId)
                 }
+                .onFailure {
+                    updatePersonConnectionStatus(userId, previous.status, previous.connectionId)
+                    Toast.makeText(context, "Could not cancel. Tap again to retry.", Toast.LENGTH_LONG).show()
+                }
+            actionTrace.stop(if (result.isSuccess) "success" else "error")
             
             _uiState.value = _uiState.value.copy(
                 connectionActionInProgress = _uiState.value.connectionActionInProgress - userId
@@ -1977,16 +2122,30 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
     fun acceptConnection(userId: String, connectionId: String) {
         if (_uiState.value.connectionActionInProgress.contains(userId)) return
         
+        val previous = findPersonById(userId)?.relationship
+            ?: PersonRelationship("pending_received", connectionId)
+        updatePersonConnectionStatus(userId, "connected", connectionId)
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
                 connectionActionInProgress = _uiState.value.connectionActionInProgress + userId
             )
             
-            ApiClient.acceptConnection(context, connectionId)
-                .onSuccess {
-                    updatePersonConnectionStatus(userId, "connected")
+            val actionTrace = FindProfileTrace.start(
+                "find_connection_action",
+                mapOf("action" to "accept")
+            )
+            val result = ApiClient.acceptConnection(context, connectionId)
+            result
+                .onSuccess { response ->
+                    val relationship = response.canonicalRelationship("connected")
+                    updatePersonConnectionStatus(userId, relationship.status, relationship.connectionId)
                     removePendingConnectionRequest(connectionId)
                 }
+                .onFailure {
+                    updatePersonConnectionStatus(userId, previous.status, previous.connectionId)
+                    Toast.makeText(context, "Could not accept. Tap Accept to retry.", Toast.LENGTH_LONG).show()
+                }
+            actionTrace.stop(if (result.isSuccess) "success" else "error")
             
             _uiState.value = _uiState.value.copy(
                 connectionActionInProgress = _uiState.value.connectionActionInProgress - userId
@@ -1997,16 +2156,30 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
     fun rejectConnection(userId: String, connectionId: String) {
         if (_uiState.value.connectionActionInProgress.contains(userId)) return
         
+        val previous = findPersonById(userId)?.relationship
+            ?: PersonRelationship("pending_received", connectionId)
+        updatePersonConnectionStatus(userId, "none", null)
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
                 connectionActionInProgress = _uiState.value.connectionActionInProgress + userId
             )
             
-            ApiClient.rejectConnection(context, connectionId)
-                .onSuccess {
-                    updatePersonConnectionStatus(userId, "none")
+            val actionTrace = FindProfileTrace.start(
+                "find_connection_action",
+                mapOf("action" to "reject")
+            )
+            val result = ApiClient.rejectConnection(context, connectionId)
+            result
+                .onSuccess { response ->
+                    val relationship = response.canonicalRelationship("none")
+                    updatePersonConnectionStatus(userId, relationship.status, relationship.connectionId)
                     removePendingConnectionRequest(connectionId)
                 }
+                .onFailure {
+                    updatePersonConnectionStatus(userId, previous.status, previous.connectionId)
+                    Toast.makeText(context, "Could not reject. Tap again to retry.", Toast.LENGTH_LONG).show()
+                }
+            actionTrace.stop(if (result.isSuccess) "success" else "error")
             
             _uiState.value = _uiState.value.copy(
                 connectionActionInProgress = _uiState.value.connectionActionInProgress - userId
@@ -2014,22 +2187,39 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
         }
     }
     
-    private fun updatePersonConnectionStatus(userId: String, status: String) {
+    private fun updatePersonConnectionStatus(
+        userId: String,
+        status: String,
+        connectionId: String? = null,
+        publish: Boolean = true
+    ) {
+        val relationship = PersonRelationship(status, connectionId)
+        fun PersonInfo.withRelationship(): PersonInfo = copy(
+            connectionStatus = status,
+            connectionId = connectionId,
+            relationship = relationship
+        )
         // Update in all lists
         _uiState.value = _uiState.value.copy(
             peopleYouKnowMatches = rankPeople(_uiState.value.peopleYouKnowMatches.map {
-                if (it.id == userId) it.copy(connectionStatus = status) else it
+                if (it.id == userId) it.withRelationship() else it
             }),
             allPeople = rankPeople(_uiState.value.allPeople.map {
-                if (it.id == userId) it.copy(connectionStatus = status) else it
+                if (it.id == userId) it.withRelationship() else it
             }),
             suggestions = rankPeople(_uiState.value.suggestions.map {
-                if (it.id == userId) it.copy(connectionStatus = status) else it
+                if (it.id == userId) it.withRelationship() else it
             }),
             sameCampusPeople = rankPeople(_uiState.value.sameCampusPeople.map {
-                if (it.id == userId) it.copy(connectionStatus = status) else it
+                if (it.id == userId) it.withRelationship() else it
             })
         )
+        allPeopleCache.replaceAll { _, cached ->
+            cached.copy(people = cached.people.map {
+                if (it.id == userId) it.withRelationship() else it
+            })
+        }
+        if (publish) RelationshipStore.update(userId, relationship)
     }
 
     private fun removePendingConnectionRequest(connectionId: String) {
@@ -2040,35 +2230,35 @@ class FindPeopleViewModel(private val context: Context) : ViewModel() {
     }
 
     private fun syncPendingRequestStatuses(requests: List<PendingConnectionRequest>) {
-        val pendingUserIds = requests.map { it.user.id }.toSet()
+        val pendingByUserId = requests.associateBy { it.user.id }
+        fun PersonInfo.withPendingState(): PersonInfo {
+            val request = pendingByUserId[id]
+            return when {
+                request != null -> copy(
+                    connectionStatus = "pending_received",
+                    connectionId = request.id,
+                    relationship = PersonRelationship("pending_received", request.id)
+                )
+                connectionStatus == "pending_received" -> copy(
+                    connectionStatus = "none",
+                    connectionId = null,
+                    relationship = PersonRelationship()
+                )
+                else -> this
+            }
+        }
         _uiState.value = _uiState.value.copy(
             peopleYouKnowMatches = rankPeople(_uiState.value.peopleYouKnowMatches.map {
-                when {
-                    pendingUserIds.contains(it.id) -> it.copy(connectionStatus = "pending_received")
-                    it.connectionStatus == "pending_received" -> it.copy(connectionStatus = "none")
-                    else -> it
-                }
+                it.withPendingState()
             }),
             allPeople = rankPeople(_uiState.value.allPeople.map {
-                when {
-                    pendingUserIds.contains(it.id) -> it.copy(connectionStatus = "pending_received")
-                    it.connectionStatus == "pending_received" -> it.copy(connectionStatus = "none")
-                    else -> it
-                }
+                it.withPendingState()
             }),
             suggestions = rankPeople(_uiState.value.suggestions.map {
-                when {
-                    pendingUserIds.contains(it.id) -> it.copy(connectionStatus = "pending_received")
-                    it.connectionStatus == "pending_received" -> it.copy(connectionStatus = "none")
-                    else -> it
-                }
+                it.withPendingState()
             }),
             sameCampusPeople = rankPeople(_uiState.value.sameCampusPeople.map {
-                when {
-                    pendingUserIds.contains(it.id) -> it.copy(connectionStatus = "pending_received")
-                    it.connectionStatus == "pending_received" -> it.copy(connectionStatus = "none")
-                    else -> it
-                }
+                it.withPendingState()
             })
         )
     }

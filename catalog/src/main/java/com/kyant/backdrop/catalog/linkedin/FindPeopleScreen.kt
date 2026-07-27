@@ -27,6 +27,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -45,6 +46,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -63,6 +65,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -84,11 +87,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import com.kyant.backdrop.catalog.R
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -166,9 +172,15 @@ fun FindPeopleScreenNew(
     // Clear any existing errors when this screen is opened
     LaunchedEffect(Unit) {
         findPeopleViewModel.clearAllErrors()
-        findPeopleViewModel.refreshDiscoveryPremiumState()
         findPeopleViewModel.ensureFindSurfaceLoaded()
-        retentionViewModel.ensureConnectionLimitLoaded()
+    }
+
+    LaunchedEffect(uiState.allPeople.isNotEmpty()) {
+        if (uiState.allPeople.isNotEmpty()) {
+            delay(150)
+            findPeopleViewModel.ensureSupportingDataLoaded()
+            retentionViewModel.ensureConnectionLimitLoaded()
+        }
     }
 
     LaunchedEffect(uiState.selectedTab) {
@@ -191,6 +203,7 @@ fun FindPeopleScreenNew(
                 isGlassTheme = isGlassTheme,
                 isLightTheme = isLightTheme,
                 reduceAnimations = reduceAnimations,
+                isSearchActive = hideTabsForSearch,
                 selectedTab = uiState.selectedTab,
                 onTabSelected = { findPeopleViewModel.selectTab(it) },
                 searchQuery = uiState.searchQuery,
@@ -241,7 +254,7 @@ fun FindPeopleScreenNew(
             Spacer(Modifier.height(8.dp))
             
             // Connection Limit Indicator (only show if not scrolled)
-            AnimatedVisibility(visible = !isScrolled) {
+            AnimatedVisibility(visible = !isScrolled && !hideTabsForSearch) {
                 Column {
                     ConnectionLimitIndicator(
                         limitData = retentionState.connectionLimit,
@@ -253,7 +266,7 @@ fun FindPeopleScreenNew(
             }
             
             // Variable Rewards Section (collapse when scrolled)
-            AnimatedVisibility(visible = !isScrolled) {
+            AnimatedVisibility(visible = !isScrolled && !hideTabsForSearch) {
                 VariableRewardsSection(
                     // Daily Matches
                     dailyMatches = uiState.dailyMatches,
@@ -280,7 +293,7 @@ fun FindPeopleScreenNew(
                         uiState.hiddenGem?.id?.let(navigateToProfile)
                     },
                     onHiddenGemConnect = {
-                        uiState.hiddenGem?.id?.let { findPeopleViewModel.sendConnectionRequest(it) }
+                        uiState.hiddenGem?.id?.let { findPeopleViewModel.performConnectionAction(it) }
                     },
                     onViewTrendingStats = { /* TODO: Navigate to profile stats */ },
                     onDismissDailyMatches = { findPeopleViewModel.dismissDailyMatchesBanner() },
@@ -330,6 +343,7 @@ fun FindPeopleScreenNew(
                 listShimmerBrush = listShimmerBrush,
                 reduceAnimations = reduceAnimations,
                 people = uiState.allPeople,
+                recentSearches = uiState.recentSearches,
                 isLoading = uiState.isLoadingAllPeople,
                 error = uiState.allPeopleError,
                 searchQuery = uiState.searchQuery,
@@ -349,7 +363,7 @@ fun FindPeopleScreenNew(
                 hasMore = uiState.hasMoreAllPeople,
                 onLoadMore = { findPeopleViewModel.loadMorePeople() },
                 connectionActionInProgress = uiState.connectionActionInProgress,
-                onConnect = { findPeopleViewModel.sendConnectionRequest(it) },
+                onConnect = { findPeopleViewModel.performConnectionAction(it) },
                 onNavigateToProfile = navigateToProfile,
                 onRetry = { findPeopleViewModel.loadAllPeople(resetPage = true, forceRefresh = true) },
                 onDismissError = { findPeopleViewModel.dismissErrorsWithCooldown() }
@@ -373,7 +387,7 @@ fun FindPeopleScreenNew(
                 isRewinding = uiState.isRewindingSuggestionPass,
                 connectionActionInProgress = uiState.connectionActionInProgress,
                 passActionInProgress = uiState.suggestionPassInProgress,
-                onConnect = { findPeopleViewModel.sendConnectionRequest(it) },
+                onConnect = { findPeopleViewModel.performConnectionAction(it) },
                 onPass = { findPeopleViewModel.passSuggestion(it) },
                 onRewind = { findPeopleViewModel.rewindSuggestionPass() },
                 onNavigateToProfile = navigateToProfile,
@@ -397,7 +411,7 @@ fun FindPeopleScreenNew(
                 collegeSuggestions = uiState.collegeSuggestions,
                 isSearchingColleges = uiState.isSearchingColleges,
                 connectionActionInProgress = uiState.connectionActionInProgress,
-                onConnect = { findPeopleViewModel.sendConnectionRequest(it) },
+                onConnect = { findPeopleViewModel.performConnectionAction(it) },
                 onNavigateToProfile = navigateToProfile,
                 onRetry = { findPeopleViewModel.loadSameCampus(forceRefresh = true) },
                 onSaveCollege = { findPeopleViewModel.saveCollege(it) },
@@ -462,6 +476,7 @@ private fun FindPeopleControlsCard(
     isGlassTheme: Boolean,
     isLightTheme: Boolean,
     reduceAnimations: Boolean,
+    isSearchActive: Boolean,
     selectedTab: FindPeopleTab,
     onTabSelected: (FindPeopleTab) -> Unit,
     searchQuery: String,
@@ -517,8 +532,7 @@ private fun FindPeopleControlsCard(
         selectedAvailability,
         discoveryRadiusKm
     ).count { it != null } +
-        (if (verifiedOnly) 1 else 0) +
-        (if (discoveryScope == DiscoveryScope.GLOBAL) 1 else 0)
+        (if (verifiedOnly) 1 else 0)
     val activeFilters = listOfNotNull(
         selectedCollege?.let { "College · $it" to { onCollegeSelected(null) } },
         selectedBranch?.let { "Branch · $it" to { onBranchSelected(null) } },
@@ -527,8 +541,7 @@ private fun FindPeopleControlsCard(
         selectedIntent?.let { "Intent · $it" to { onIntentSelected(null) } },
         selectedAvailability?.let { "Availability · $it" to { onAvailabilitySelected(null) } },
         discoveryRadiusKm?.let { "Radius · ${it}km" to { onDiscoveryRadiusSelected(null) } },
-        if (verifiedOnly) "Verified" to { onVerifiedOnlyChanged(false) } else null,
-        if (discoveryScope == DiscoveryScope.GLOBAL) "Global" to { onDiscoveryScopeSelected(DiscoveryScope.LOCAL) } else null
+        if (verifiedOnly) "Verified" to { onVerifiedOnlyChanged(false) } else null
     )
     val showAllControls = selectedTab == FindPeopleTab.ALL_PEOPLE
 
@@ -553,12 +566,14 @@ private fun FindPeopleControlsCard(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        FindPeopleTabs(
-            contentColor = contentColor,
-            accentColor = accentColor,
-            selectedTab = selectedTab,
-            onTabSelected = onTabSelected
-        )
+        if (!isSearchActive) {
+            FindPeopleTabs(
+                contentColor = contentColor,
+                accentColor = accentColor,
+                selectedTab = selectedTab,
+                onTabSelected = onTabSelected
+            )
+        }
 
         if (showAllControls) {
             AllPeopleSearchControls(
@@ -577,7 +592,7 @@ private fun FindPeopleControlsCard(
                 onToggleFilter = onToggleFilter
             )
 
-            if (activeFilters.isNotEmpty()) {
+            if (!isSearchActive && activeFilters.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -608,28 +623,30 @@ private fun FindPeopleControlsCard(
                 }
             }
 
-            SavedSearchControls(
-                contentColor = contentColor,
-                accentColor = accentColor,
-                isPremiumUnlocked = isDiscoveryPremiumUnlocked,
-                savedSearches = savedSearches,
-                isLoadingSavedSearches = isLoadingSavedSearches,
-                isSaving = isSavingSearch,
-                message = savedSearchMessage,
-                error = savedSearchError,
-                recentlyViewedProfiles = recentlyViewedProfiles,
-                isLoadingRecentlyViewedProfiles = isLoadingRecentlyViewedProfiles,
-                recentlyViewedProfilesError = recentlyViewedProfilesError,
-                onSaveSearch = onSaveSearch,
-                onOpenSavedSearches = onOpenSavedSearches,
-                onSavedSearchSelected = onSavedSearchSelected,
-                onSavedSearchDeleted = onSavedSearchDeleted,
-                onOpenRecentlyViewedProfiles = onOpenRecentlyViewedProfiles,
-                onRecentProfileSelected = onRecentProfileSelected
-            )
+            if (!isSearchActive) {
+                SavedSearchControls(
+                    contentColor = contentColor,
+                    accentColor = accentColor,
+                    isPremiumUnlocked = isDiscoveryPremiumUnlocked,
+                    savedSearches = savedSearches,
+                    isLoadingSavedSearches = isLoadingSavedSearches,
+                    isSaving = isSavingSearch,
+                    message = savedSearchMessage,
+                    error = savedSearchError,
+                    recentlyViewedProfiles = recentlyViewedProfiles,
+                    isLoadingRecentlyViewedProfiles = isLoadingRecentlyViewedProfiles,
+                    recentlyViewedProfilesError = recentlyViewedProfilesError,
+                    onSaveSearch = onSaveSearch,
+                    onOpenSavedSearches = onOpenSavedSearches,
+                    onSavedSearchSelected = onSavedSearchSelected,
+                    onSavedSearchDeleted = onSavedSearchDeleted,
+                    onOpenRecentlyViewedProfiles = onOpenRecentlyViewedProfiles,
+                    onRecentProfileSelected = onRecentProfileSelected
+                )
+            }
 
             AnimatedVisibility(
-                visible = isFilterExpanded,
+                visible = isFilterExpanded && !isSearchActive,
                 enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(160)),
                 exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(120))
             ) {
@@ -859,11 +876,15 @@ private fun PersonCardSkeleton(
     Box(
         Modifier
             .fillMaxWidth()
+            .aspectRatio(1f)
             .clip(RoundedCornerShape(16.dp))
             .background(if (isLightTheme) Color.Black.copy(alpha = 0.04f) else Color.White.copy(alpha = 0.04f))
             .padding(10.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             // Top row: Avatar + Name
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -903,24 +924,13 @@ private fun PersonCardSkeleton(
                     .background(shimmerBrush)
             )
             
-            // Skills row
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                repeat(3) {
-                    Box(
-                        Modifier
-                            .width(50.dp)
-                            .height(20.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(shimmerBrush)
-                    )
-                }
-            }
+            Spacer(Modifier.weight(1f))
             
             // Connect button
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(32.dp)
+                    .height(34.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(shimmerBrush)
             )
@@ -1014,7 +1024,6 @@ private fun SmartMatchCardSkeleton(
 
 // ==================== PersonCard Component ====================
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PersonCard(
     person: PersonInfo,
@@ -1029,29 +1038,13 @@ fun PersonCard(
     reduceAnimations: Boolean = false
 ) {
     val imageCrossfadeMs = if (reduceAnimations) 0 else 300
-    val displayName = person.name ?: person.username ?: "Unknown"
+    val displayName = person.productionDisplayName()
     val handle = person.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
-    val statusLabel = when {
-        person.isInContacts -> "Contacts"
-        person.connectionStatus == "connected" -> "Connected"
-        person.connectionStatus == "pending_received" -> "Reply"
-        person.isOnline -> "Active now"
-        else -> null
-    }
-    val statusBackground = when (person.connectionStatus) {
-        "connected" -> contentColor.copy(alpha = 0.10f)
-        "pending_sent" -> Color(0xFFF59E0B).copy(alpha = 0.18f)
-        "pending_received" -> Color(0xFF22C55E).copy(alpha = 0.18f)
-        else -> accentColor.copy(alpha = 0.14f)
-    }
-    val statusContent = when (person.connectionStatus) {
-        "connected" -> contentColor.copy(alpha = 0.72f)
-        "pending_sent" -> Color(0xFFD97706)
-        "pending_received" -> Color(0xFF15803D)
-        else -> accentColor
-    }
     val subtitle = listOfNotNull(person.college, person.branch).joinToString(" · ")
-    val supportingLine = handle ?: person.headline ?: subtitle.takeIf { it.isNotBlank() }
+    val contextLine = person.headline?.takeIf { it.isNotBlank() }
+        ?: subtitle.takeIf { it.isNotBlank() }
+        ?: person.skills.firstOrNull()?.let { "Skilled in $it" }
+        ?: person.interests.firstOrNull()?.let { "Interested in $it" }
     val isConnectedSurface = person.isInContacts || person.connectionStatus == "connected"
     val cardSurfaceColor = when {
         isConnectedSurface && isLightTheme && isGlassTheme -> Color.White.copy(alpha = 0.72f)
@@ -1070,6 +1063,7 @@ fun PersonCard(
     Box(
         Modifier
             .fillMaxWidth()
+            .aspectRatio(1f)
             .vormexSurface(
                 backdrop = backdrop,
                 tone = if (person.isInContacts || person.connectionStatus == "connected") {
@@ -1086,9 +1080,13 @@ fun PersonCard(
                 borderColor = cardBorderColor
             )
             .clickable(onClick = onCardClick)
-            .padding(12.dp)
+            .semantics { contentDescription = "Open profile ${person.id}" }
+            .padding(10.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -1096,7 +1094,7 @@ fun PersonCard(
                 Box(contentAlignment = Alignment.BottomEnd) {
                     Box(
                         Modifier
-                            .size(46.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .background(accentColor.copy(alpha = 0.12f)),
                         contentAlignment = Alignment.Center
@@ -1159,7 +1157,7 @@ fun PersonCard(
                             style = TextStyle(contentColor, 14.sp, FontWeight.SemiBold),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            modifier = Modifier.weight(1f)
                         )
                         VerificationBadge(
                             verified = person.hasVerificationBadge(),
@@ -1168,7 +1166,7 @@ fun PersonCard(
                         )
                     }
 
-                    supportingLine?.takeIf { it.isNotBlank() }?.let { line ->
+                    handle?.let { line ->
                         BasicText(
                             line,
                             style = TextStyle(contentColor.copy(alpha = 0.58f), 11.sp, FontWeight.Medium),
@@ -1178,61 +1176,18 @@ fun PersonCard(
                     }
                 }
 
-                if (statusLabel != null) {
-                    Spacer(Modifier.width(6.dp))
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(statusBackground)
-                            .padding(horizontal = 8.dp, vertical = 5.dp)
-                    ) {
-                        BasicText(
-                            statusLabel,
-                            style = TextStyle(
-                                color = statusContent,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        )
-                    }
-                }
             }
 
-            if (!person.headline.isNullOrBlank() && person.headline != supportingLine) {
+            if (!contextLine.isNullOrBlank()) {
                 BasicText(
-                    person.headline,
-                    style = TextStyle(contentColor.copy(alpha = 0.70f), 12.sp),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            } else if (subtitle.isNotBlank() && subtitle != supportingLine) {
-                BasicText(
-                    subtitle,
-                    style = TextStyle(contentColor.copy(alpha = 0.54f), 11.sp),
+                    contextLine,
+                    style = TextStyle(contentColor.copy(alpha = 0.66f), 11.sp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            if (person.skills.isNotEmpty() || person.interests.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    person.skills.take(2).forEach { skill ->
-                        SkillChip(skill, contentColor, accentColor)
-                    }
-                    if (person.skills.isEmpty()) {
-                        person.interests.take(2).forEach { interest ->
-                            InterestChip(interest, accentColor)
-                        }
-                    } else if (person.skills.size > 2) {
-                        SkillChip("+${person.skills.size - 2}", contentColor, accentColor)
-                    } else if (person.interests.isNotEmpty()) {
-                        InterestChip(person.interests.first(), accentColor)
-                    }
-                }
-            }
+            Spacer(Modifier.weight(1f))
 
             ConnectionButton(
                 status = person.connectionStatus,
@@ -1289,7 +1244,7 @@ private fun ConnectionButton(
 ) {
     val (text, bgColor, textColor, enabled) = when (status) {
         "connected" -> listOf("Connected", contentColor.copy(alpha = 0.10f), contentColor.copy(alpha = 0.56f), false)
-        "pending_sent" -> listOf("Pending", Color(0xFFF59E0B).copy(alpha = 0.18f), Color(0xFFD97706), true)
+        "pending_sent" -> listOf("Requested", Color(0xFFF59E0B).copy(alpha = 0.18f), Color(0xFFD97706), false)
         "pending_received" -> listOf("Accept", Color(0xFF22C55E).copy(alpha = 0.18f), Color(0xFF15803D), true)
         else -> listOf("Connect", accentColor.copy(alpha = 0.18f), accentColor, true)
     }
@@ -1297,10 +1252,10 @@ private fun ConnectionButton(
     Box(
         Modifier
             .fillMaxWidth()
+            .height(34.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(bgColor as Color)
-            .clickable(enabled = enabled as Boolean && !isLoading, onClick = onConnect)
-            .padding(vertical = 9.dp),
+            .clickable(enabled = enabled as Boolean && !isLoading, onClick = onConnect),
         contentAlignment = Alignment.Center
     ) {
         if (isLoading) {
@@ -1744,6 +1699,7 @@ private fun AllPeopleContent(
     listShimmerBrush: Brush,
     reduceAnimations: Boolean,
     people: List<PersonInfo>,
+    recentSearches: List<String>,
     isLoading: Boolean,
     error: String?,
     searchQuery: String,
@@ -1769,37 +1725,51 @@ private fun AllPeopleContent(
     onDismissError: () -> Unit = {}
 ) {
     val normalizedQuery = searchQuery.trim().lowercase()
-    val gridColumns = GridCells.Fixed(displayMode.columns)
-    val displayedPeople = remember(people, normalizedQuery) {
-        if (normalizedQuery.isBlank()) {
-            people
-        } else {
-            people.filter { person ->
-                person.name.orEmpty().lowercase().contains(normalizedQuery) ||
-                    person.username.orEmpty().lowercase().contains(normalizedQuery) ||
-                    person.headline.orEmpty().lowercase().contains(normalizedQuery) ||
-                    person.bio.orEmpty().lowercase().contains(normalizedQuery) ||
-                    person.college.orEmpty().lowercase().contains(normalizedQuery) ||
-                    person.branch.orEmpty().lowercase().contains(normalizedQuery) ||
-                    person.skills.any { it.lowercase().contains(normalizedQuery) } ||
-                    person.interests.any { it.lowercase().contains(normalizedQuery) }
-            }
+    val searchActive = normalizedQuery.length >= 2
+    val displayedPeople = people
+    val gridColumns = GridCells.Adaptive(minSize = 150.dp)
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val searchListState = rememberLazyListState()
+    val shouldLoadMoreGrid by remember(gridState, displayedPeople.size, hasMore) {
+        derivedStateOf {
+            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            hasMore && displayedPeople.isNotEmpty() && lastVisible >= displayedPeople.lastIndex - 5
         }
+    }
+    val shouldLoadMoreSearch by remember(searchListState, displayedPeople.size, hasMore) {
+        derivedStateOf {
+            val lastVisible = searchListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            hasMore && displayedPeople.isNotEmpty() && lastVisible >= displayedPeople.lastIndex - 5
+        }
+    }
+    LaunchedEffect(shouldLoadMoreGrid, shouldLoadMoreSearch, isLoading, hasMore) {
+        if (!isLoading && (shouldLoadMoreGrid || shouldLoadMoreSearch)) onLoadMore()
     }
     val showInitialLoading = isLoading && people.isEmpty()
 
     Column(Modifier.fillMaxSize()) {
         when {
             showInitialLoading -> {
-                LazyVerticalGrid(
-                    columns = gridColumns,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(top = 2.dp, bottom = 100.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(count = 8, key = { "all_people_sk_$it" }) {
-                        PersonCardSkeleton(listShimmerBrush, isLightTheme)
+                if (searchActive) {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(bottom = 100.dp)
+                    ) {
+                        items(count = 8, key = { "search_people_sk_$it" }) {
+                            InstagramSearchRowSkeleton(listShimmerBrush, isLightTheme)
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = gridColumns,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(top = 2.dp, bottom = 100.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(count = 8, key = { "all_people_sk_$it" }) {
+                            PersonCardSkeleton(listShimmerBrush, isLightTheme)
+                        }
                     }
                 }
             }
@@ -1814,11 +1784,51 @@ private fun AllPeopleContent(
                     onDismiss = onDismissError
                 )
             }
+            normalizedQuery.length == 1 && recentSearches.isNotEmpty() -> {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    contentPadding = PaddingValues(bottom = 100.dp)
+                ) {
+                    item {
+                        BasicText(
+                            "Recent searches",
+                            style = TextStyle(contentColor.copy(alpha = 0.68f), 13.sp, FontWeight.SemiBold),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                    items(recentSearches, key = { it.lowercase() }) { recent ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSearchQueryChange(recent) }
+                                .padding(horizontal = 12.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            androidx.compose.foundation.Image(
+                                painter = painterResource(R.drawable.ic_search),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                colorFilter = ColorFilter.tint(contentColor.copy(alpha = 0.56f))
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            BasicText(
+                                recent,
+                                style = TextStyle(contentColor, 14.sp, FontWeight.Medium),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
             displayedPeople.isEmpty() -> {
                 EmptyState(
                     iconRes = R.drawable.ic_users,
                     title = "No people found",
-                    subtitle = if (normalizedQuery.isNotBlank() && isLoading) {
+                    subtitle = if (normalizedQuery.length == 1) {
+                        "Type one more character to search the Vormex network."
+                    } else if (normalizedQuery.isNotBlank() && isLoading) {
                         "Looking for matches across the network..."
                     } else if (normalizedQuery.isNotBlank()) {
                         "Try another name, username, college, or skill."
@@ -1829,8 +1839,40 @@ private fun AllPeopleContent(
                     contentColor = contentColor
                 )
             }
+            searchActive -> {
+                LazyColumn(
+                    state = searchListState,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 100.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(items = displayedPeople, key = { it.id }) { person ->
+                        InstagramSearchPersonRow(
+                            person = person,
+                            query = normalizedQuery,
+                            contentColor = contentColor,
+                            accentColor = accentColor,
+                            isLightTheme = isLightTheme,
+                            isActionInProgress = connectionActionInProgress.contains(person.id),
+                            onAction = { onConnect(person.id) },
+                            onClick = { onNavigateToProfile(person.id) }
+                        )
+                    }
+                    if (hasMore) {
+                        item {
+                            Box(
+                                Modifier.fillMaxWidth().padding(18.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(Modifier.size(24.dp), color = accentColor)
+                            }
+                        }
+                    }
+                }
+            }
             else -> {
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = gridColumns,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1854,9 +1896,6 @@ private fun AllPeopleContent(
 
                     if (hasMore) {
                         item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                            LaunchedEffect(displayedPeople.size, hasMore, normalizedQuery) {
-                                onLoadMore()
-                            }
                             Box(
                                 Modifier
                                     .fillMaxWidth()
@@ -1872,6 +1911,135 @@ private fun AllPeopleContent(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun InstagramSearchRowSkeleton(shimmerBrush: Brush, isLightTheme: Boolean) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(76.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isLightTheme) Color.Black.copy(alpha = 0.035f) else Color.White.copy(alpha = 0.04f))
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(52.dp).clip(CircleShape).background(shimmerBrush))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.width(130.dp).height(13.dp).clip(RoundedCornerShape(4.dp)).background(shimmerBrush))
+            Box(Modifier.width(90.dp).height(10.dp).clip(RoundedCornerShape(4.dp)).background(shimmerBrush))
+        }
+        Box(Modifier.width(92.dp).height(34.dp).clip(RoundedCornerShape(10.dp)).background(shimmerBrush))
+    }
+}
+
+@Composable
+private fun InstagramSearchPersonRow(
+    person: PersonInfo,
+    query: String,
+    contentColor: Color,
+    accentColor: Color,
+    isLightTheme: Boolean,
+    isActionInProgress: Boolean,
+    onAction: () -> Unit,
+    onClick: () -> Unit
+) {
+    val displayName = person.productionDisplayName()
+    val handle = person.username?.trim()?.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty()
+    val matchedContext = remember(person, query) {
+        sequenceOf(
+            person.college?.takeIf { it.contains(query, ignoreCase = true) }?.let { "Studies at $it" },
+            person.skills.firstOrNull { it.contains(query, ignoreCase = true) }?.let { "Skill · $it" },
+            person.interests.firstOrNull { it.contains(query, ignoreCase = true) }?.let { "Interest · $it" },
+            person.branch?.takeIf { it.contains(query, ignoreCase = true) },
+            person.headline
+        ).filterNotNull().firstOrNull()
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(76.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isLightTheme) Color.White.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.045f))
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "Open profile ${person.id}" }
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(contentAlignment = Alignment.BottomEnd) {
+            Box(
+                Modifier.size(52.dp).clip(CircleShape).background(accentColor.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!person.profileImage.isNullOrBlank()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(LocalContext.current)
+                            .data(person.profileImage)
+                            .size(128)
+                            .crossfade(false)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .build(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().clip(CircleShape)
+                    )
+                } else {
+                    BasicText(
+                        displayName.take(1).uppercase(),
+                        style = TextStyle(accentColor, 16.sp, FontWeight.Bold)
+                    )
+                }
+            }
+            if (person.isOnline) {
+                Box(
+                    Modifier.size(13.dp).clip(CircleShape)
+                        .background(if (isLightTheme) Color.White else Color(0xFF15181D)).padding(2.dp)
+                ) {
+                    Box(Modifier.fillMaxSize().clip(CircleShape).background(Color(0xFF22C55E)))
+                }
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BasicText(
+                    displayName,
+                    style = TextStyle(contentColor, 14.sp, FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                VerificationBadge(
+                    verified = person.hasVerificationBadge(),
+                    badgeStyle = person.verificationBadgeStyle(),
+                    size = VerificationBadgeSize.Small
+                )
+            }
+            if (handle.isNotBlank()) {
+                BasicText(handle, style = TextStyle(contentColor.copy(alpha = 0.58f), 11.sp), maxLines = 1)
+            }
+            matchedContext?.takeIf { it.isNotBlank() }?.let {
+                BasicText(
+                    it,
+                    style = TextStyle(contentColor.copy(alpha = 0.64f), 11.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.width(94.dp)) {
+            ConnectionButton(
+                status = person.connectionStatus,
+                contentColor = contentColor,
+                accentColor = accentColor,
+                isLoading = isActionInProgress,
+                onConnect = onAction
+            )
         }
     }
 }
@@ -3980,7 +4148,7 @@ private fun PeopleGridContent(
     when {
         isLoading && !isRefreshing -> {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
+                columns = GridCells.Adaptive(minSize = 150.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize()
@@ -4022,7 +4190,7 @@ private fun PeopleGridContent(
             ) {
                 LazyVerticalGrid(
                     state = recommendationGridState,
-                    columns = GridCells.Fixed(2),
+                    columns = GridCells.Adaptive(minSize = 150.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 80.dp),

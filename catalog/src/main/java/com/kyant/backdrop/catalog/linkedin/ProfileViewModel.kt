@@ -1,6 +1,7 @@
 package com.kyant.backdrop.catalog.linkedin
 
 import android.content.Context
+import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -75,6 +76,11 @@ data class ProfileEditDraft(
     val isOpenToOpportunities: Boolean = false
 )
 
+data class ProfileTarget(
+    val userId: String,
+    val preview: PersonInfo? = null
+)
+
 data class ProfileUiState(
     // Profile data
     val profile: FullProfileResponse? = null,
@@ -106,6 +112,8 @@ data class ProfileUiState(
     val feedHasMore: Boolean = false,
     val isLoadingFeed: Boolean = false,
     val deferredSectionsVersion: Int = 0,
+    val isLoadingDeferredSections: Boolean = false,
+    val deferredSectionsError: String? = null,
 
     // Connections / followers sheet
     val peopleSheet: ProfilePeopleSheetState = ProfilePeopleSheetState(),
@@ -183,6 +191,83 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
     private val feedItemsByFilter = mutableMapOf<String, List<FeedItem>>()
     private var deferredSectionsLoadedUserId: String? = null
     private var isDeferredSectionsRequestInFlight: Boolean = false
+
+    init {
+        viewModelScope.launch {
+            RelationshipStore.relationships.collect { relationships ->
+                val userId = _uiState.value.profile?.user?.id ?: return@collect
+                relationships[userId]?.let { relationship ->
+                    applyRelationship(relationship, publish = false)
+                }
+            }
+        }
+    }
+
+    private fun applyRelationship(
+        relationship: PersonRelationship,
+        publish: Boolean = true
+    ) {
+        val state = _uiState.value
+        val profile = state.profile
+        _uiState.value = state.copy(
+            profile = profile?.copy(
+                viewerContext = profile.viewerContext.copy(
+                    connectionStatus = relationship.status,
+                    connectionId = relationship.connectionId
+                )
+            ),
+            connectionStatus = relationship.status,
+            connectionId = relationship.connectionId
+        )
+        if (publish && profile != null) {
+            RelationshipStore.update(profile.user.id, relationship)
+        }
+    }
+
+    fun seedPreview(preview: PersonInfo?) {
+        if (preview == null || preview.id.isBlank()) return
+        val current = _uiState.value.profile
+        if (current?.user?.id == preview.id) return
+        val previewTrace = FindProfileTrace.start("profile_preview")
+        val username = preview.username?.trim().orEmpty()
+        val displayName = preview.name?.trim().takeUnless { it.isNullOrBlank() }
+            ?: username.takeIf { it.isNotBlank() }
+            ?: "Vormex user"
+        val relationshipStatus = preview.relationship?.status ?: preview.connectionStatus
+        val relationshipId = preview.relationship?.connectionId ?: preview.connectionId
+        _uiState.value = _uiState.value.copy(
+            profile = FullProfileResponse(
+                user = ProfileUser(
+                    id = preview.id,
+                    username = username,
+                    name = displayName,
+                    avatar = preview.profileImage,
+                    profileImage = preview.profileImage,
+                    bannerImageUrl = preview.bannerImageUrl,
+                    headline = preview.headline,
+                    bio = preview.bio,
+                    college = preview.college,
+                    branch = preview.branch,
+                    isOnline = preview.isOnline,
+                    verified = preview.verified || preview.isVerified,
+                    isVerified = preview.verified || preview.isVerified,
+                    profileBadgeStyle = preview.profileBadgeStyle,
+                    isPremium = preview.isPremium,
+                    interests = preview.interests
+                ),
+                stats = ProfileStats(),
+                viewerContext = ProfileViewerContext(
+                    connectionStatus = relationshipStatus,
+                    connectionId = relationshipId
+                )
+            ),
+            isLoading = true,
+            error = null,
+            connectionStatus = relationshipStatus,
+            connectionId = relationshipId
+        )
+        previewTrace.stop("success", "navigation_preview", 1)
+    }
     
     fun loadProfile(userId: String? = null, forceRefresh: Boolean = false) {
         val effectiveUserId = userId ?: "me"
@@ -281,13 +366,36 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
                 return@launch
             }
             
-            // Load profile
-            ProfileRequestCoordinator.request(context, effectiveUserId)
-                .onSuccess { profile ->
+            // Load only the header/core on v2. The remote flag retains the compatibility path.
+            val useProfileV2 = FindRemoteConfig.isEnabled(context)
+            val coreTrace = FindProfileTrace.start(
+                "profile_core",
+                mapOf("path" to if (useProfileV2) "v2" else "compat")
+            )
+            ProfileRequestCoordinator.request(
+                context,
+                effectiveUserId,
+                includeAll = !useProfileV2
+            )
+                .onSuccess { coreProfile ->
+                    coreTrace.stop("success", "network", 1)
+                    val profile = cachedProfile?.let { cached ->
+                        coreProfile.withSections(
+                            ProfileSectionsResponse(
+                                github = cached.github,
+                                skills = cached.skills,
+                                experiences = cached.experiences,
+                                education = cached.education,
+                                projects = cached.projects,
+                                certificates = cached.certificates,
+                                achievements = cached.achievements
+                            )
+                        )
+                    } ?: coreProfile
                     lastLoadedUserId = effectiveUserId
                     lastLoadedAtMillis = System.currentTimeMillis()
                     // A refreshed core payload invalidates any older deferred bundle.
-                    deferredSectionsLoadedUserId = null
+                    deferredSectionsLoadedUserId = if (useProfileV2) null else coreProfile.user.id
                     val mergedUser = if (isOwner) {
                         val v = profile.user.visitLoaderGiftId ?: equippedLoader
                         profile.user.copy(visitLoaderGiftId = v?.takeIf { it.isNotBlank() })
@@ -374,6 +482,7 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
                     isProfileRequestInFlight = false
                 }
                 .onFailure { e ->
+                    coreTrace.stop("error")
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
                         error = if (_uiState.value.profile == null) {
@@ -420,61 +529,42 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
         loadProfile(userId = null, forceRefresh = false)
     }
     
-    /** Load the legacy heavy profile bundle only after the user reaches those sections. */
+    /** Load only lower profile collections when their content approaches the viewport. */
     fun loadDeferredProfileSections() {
         val visibleProfile = _uiState.value.profile ?: return
+        if (!FindRemoteConfig.isEnabled(context)) return
         if (deferredSectionsLoadedUserId == visibleProfile.user.id || isDeferredSectionsRequestInFlight) return
 
         isDeferredSectionsRequestInFlight = true
+        _uiState.value = _uiState.value.copy(
+            isLoadingDeferredSections = true,
+            deferredSectionsError = null
+        )
         viewModelScope.launch {
             val requestedProfileId = visibleProfile.user.id
             val requestTarget = targetUserId ?: requestedProfileId
-            val fullProfile = ProfileRequestCoordinator.request(
+            val sectionsTrace = FindProfileTrace.start("profile_sections")
+            val sectionsResult = ProfileRequestCoordinator.requestSections(
                 context = context,
-                userId = requestTarget,
-                includeAll = true
-            ).getOrNull()
+                userId = requestTarget
+            )
+            val sections = sectionsResult.getOrNull()
+            sectionsTrace.stop(
+                outcome = if (sectionsResult.isSuccess) "success" else "error",
+                cacheOutcome = "repository"
+            )
 
-            if (fullProfile != null && _uiState.value.profile?.user?.id == requestedProfileId) {
+            if (sections != null && _uiState.value.profile?.user?.id == requestedProfileId) {
                 val currentState = _uiState.value
                 val currentProfile = currentState.profile ?: visibleProfile
-                val mergedViewerContext = fullProfile.viewerContext.copy(
-                    connectionStatus = currentProfile.viewerContext.connectionStatus,
-                    connectionId = currentProfile.viewerContext.connectionId,
-                    direction = currentProfile.viewerContext.direction,
-                    isFollowing = currentState.isFollowing,
-                    isFollowedBy = currentState.isFollowedBy
-                )
-                val mergedProfile = fullProfile.copy(
-                    user = fullProfile.user.copy(
-                        profileRing = fullProfile.user.profileRing ?: currentProfile.user.profileRing,
-                        visitLoaderGiftId = fullProfile.user.visitLoaderGiftId
-                            ?: currentProfile.user.visitLoaderGiftId
-                    ),
-                    viewerContext = mergedViewerContext
-                )
-                val useBundledFirstFeedPage = currentState.feedFilter == "all"
-                val firstFeedItems = if (useBundledFirstFeedPage) {
-                    mergedProfile.recentActivity.items
-                } else {
-                    currentState.feedItems
-                }
+                val mergedProfile = currentProfile.withSections(sections)
 
                 _uiState.value = currentState.copy(
                     profile = mergedProfile,
-                    activityHeatmap = mergedProfile.activityHeatmap,
-                    feedItems = firstFeedItems,
-                    feedPage = if (useBundledFirstFeedPage) 1 else currentState.feedPage,
-                    feedHasMore = if (useBundledFirstFeedPage) {
-                        mergedProfile.recentActivity.hasMore
-                    } else {
-                        currentState.feedHasMore
-                    },
-                    isLoadingFeed = false
+                    deferredSectionsVersion = currentState.deferredSectionsVersion + 1,
+                    isLoadingDeferredSections = false,
+                    deferredSectionsError = null
                 )
-                if (useBundledFirstFeedPage) {
-                    feedItemsByFilter["all"] = firstFeedItems
-                }
                 deferredSectionsLoadedUserId = requestedProfileId
                 persistCurrentProfileSnapshot()
 
@@ -496,6 +586,12 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
                             )
                         }
                 }
+            } else if (_uiState.value.profile?.user?.id == requestedProfileId) {
+                _uiState.value = _uiState.value.copy(
+                    isLoadingDeferredSections = false,
+                    deferredSectionsError = sectionsResult.exceptionOrNull()?.message
+                        ?: "Could not load profile details"
+                )
             }
             isDeferredSectionsRequestInFlight = false
         }
@@ -863,19 +959,27 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
         val userId = _uiState.value.profile?.user?.id ?: return
         if (_uiState.value.connectionActionInProgress) return
         
+        val previous = PersonRelationship(_uiState.value.connectionStatus, _uiState.value.connectionId)
+        applyRelationship(PersonRelationship("pending_sent", null))
         _uiState.value = _uiState.value.copy(connectionActionInProgress = true)
         
         viewModelScope.launch {
             ApiClient.sendConnectionRequest(context, userId)
                 .onSuccess { response ->
+                    val relationship = response.canonicalRelationship("pending_sent")
+                    applyRelationship(relationship)
                     _uiState.value = _uiState.value.copy(
-                        connectionStatus = "pending_sent",
-                        connectionId = response.connectionId,
                         connectionActionInProgress = false
                     )
                 }
-                .onFailure {
+                .onFailure { error ->
+                    applyRelationship(previous)
                     _uiState.value = _uiState.value.copy(connectionActionInProgress = false)
+                    Toast.makeText(
+                        context,
+                        error.message ?: "Could not connect. Tap Connect to retry.",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
         }
     }
@@ -884,19 +988,22 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
         val connectionId = _uiState.value.connectionId ?: return
         if (_uiState.value.connectionActionInProgress) return
         
+        val previous = PersonRelationship(_uiState.value.connectionStatus, connectionId)
+        applyRelationship(PersonRelationship())
         _uiState.value = _uiState.value.copy(connectionActionInProgress = true)
         
         viewModelScope.launch {
             ApiClient.cancelConnectionRequest(context, connectionId)
-                .onSuccess {
+                .onSuccess { response ->
+                    applyRelationship(response.canonicalRelationship("none"))
                     _uiState.value = _uiState.value.copy(
-                        connectionStatus = "none",
-                        connectionId = null,
                         connectionActionInProgress = false
                     )
                 }
                 .onFailure {
+                    applyRelationship(previous)
                     _uiState.value = _uiState.value.copy(connectionActionInProgress = false)
+                    Toast.makeText(context, "Could not cancel. Tap again to retry.", Toast.LENGTH_LONG).show()
                 }
         }
     }
@@ -905,20 +1012,24 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
         val connectionId = _uiState.value.connectionId ?: return
         if (_uiState.value.connectionActionInProgress) return
         
+        val previous = PersonRelationship(_uiState.value.connectionStatus, connectionId)
+        applyRelationship(PersonRelationship("connected", connectionId))
         _uiState.value = _uiState.value.copy(connectionActionInProgress = true)
         
         viewModelScope.launch {
             ApiClient.acceptConnection(context, connectionId)
-                .onSuccess {
+                .onSuccess { response ->
+                    applyRelationship(response.canonicalRelationship("connected"))
                     _uiState.value = _uiState.value.copy(
-                        connectionStatus = "connected",
                         connectionActionInProgress = false
                     )
                     // Refresh profile to update connection count
                     targetUserId?.let { loadProfile(it, forceRefresh = true) }
                 }
                 .onFailure {
+                    applyRelationship(previous)
                     _uiState.value = _uiState.value.copy(connectionActionInProgress = false)
+                    Toast.makeText(context, "Could not accept. Tap Accept to retry.", Toast.LENGTH_LONG).show()
                 }
         }
     }
@@ -927,19 +1038,22 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
         val connectionId = _uiState.value.connectionId ?: return
         if (_uiState.value.connectionActionInProgress) return
         
+        val previous = PersonRelationship(_uiState.value.connectionStatus, connectionId)
+        applyRelationship(PersonRelationship())
         _uiState.value = _uiState.value.copy(connectionActionInProgress = true)
         
         viewModelScope.launch {
             ApiClient.rejectConnection(context, connectionId)
-                .onSuccess {
+                .onSuccess { response ->
+                    applyRelationship(response.canonicalRelationship("none"))
                     _uiState.value = _uiState.value.copy(
-                        connectionStatus = "none",
-                        connectionId = null,
                         connectionActionInProgress = false
                     )
                 }
                 .onFailure {
+                    applyRelationship(previous)
                     _uiState.value = _uiState.value.copy(connectionActionInProgress = false)
+                    Toast.makeText(context, "Could not reject. Tap again to retry.", Toast.LENGTH_LONG).show()
                 }
         }
     }

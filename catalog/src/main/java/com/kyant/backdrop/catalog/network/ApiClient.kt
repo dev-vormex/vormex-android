@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.kyant.backdrop.catalog.BuildConfig
+import com.kyant.backdrop.catalog.data.discovery.DiscoveryCacheDatabase
 import com.kyant.backdrop.catalog.network.models.*
 import io.ktor.client.*
 import io.ktor.client.call.*
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -724,12 +726,18 @@ object ApiClient {
     }
     
     suspend fun clearToken(context: Context) {
+        val cacheOwnerId = getCurrentUserId(context)
         cachedToken = null
         cachedRefreshToken = null
         context.dataStore.edit { prefs ->
             prefs.remove(TOKEN_KEY)
             prefs.remove(REFRESH_TOKEN_KEY)
             prefs.remove(USER_ID_KEY)
+        }
+        if (!cacheOwnerId.isNullOrBlank()) {
+            withContext(Dispatchers.IO) {
+                DiscoveryCacheDatabase.getInstance(context).discoveryCacheDao().clearOwner(cacheOwnerId)
+            }
         }
     }
     
@@ -1320,6 +1328,49 @@ object ApiClient {
                 if (includeAll) parameter("include", "all")
             }
             if (response.status.isSuccess()) {
+                Result.success(
+                    if (includeAll) response.body<FullProfileResponse>()
+                    else response.body<ProfileCoreResponse>().asFullProfile()
+                )
+            } else {
+                val error: ApiError = response.body()
+                Result.failure(Exception(error.getErrorMessage()))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getProfileCore(
+        context: Context,
+        userId: String = "me"
+    ): Result<ProfileCoreResponse> {
+        return try {
+            val token = getToken(context) ?: return Result.failure(Exception("Not logged in"))
+            val response = client.get("$BASE_URL/users/$userId/profile") {
+                header("Authorization", "Bearer $token")
+            }
+            if (response.status.isSuccess()) {
+                Result.success(response.body())
+            } else {
+                val error: ApiError = response.body()
+                Result.failure(Exception(error.getErrorMessage()))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getProfileSections(
+        context: Context,
+        userId: String
+    ): Result<ProfileSectionsResponse> {
+        return try {
+            val token = getToken(context) ?: return Result.failure(Exception("Not logged in"))
+            val response = client.get("$BASE_URL/users/$userId/profile/sections") {
+                header("Authorization", "Bearer $token")
+            }
+            if (response.status.isSuccess()) {
                 Result.success(response.body())
             } else {
                 val error: ApiError = response.body()
@@ -1692,6 +1743,31 @@ object ApiClient {
                 cursor?.let { parameter("cursor", it) }
                 parameter("includeTotal", includeTotal)
                 parameter("includeMutuals", includeMutuals)
+            }
+            if (response.status.isSuccess()) {
+                Result.success(response.body())
+            } else {
+                val error: ApiError = response.body()
+                Result.failure(Exception(error.getErrorMessage()))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun searchPeople(
+        context: Context,
+        query: String,
+        cursor: String? = null,
+        limit: Int = 20
+    ): Result<PeopleResponse> {
+        return try {
+            val token = getToken(context) ?: return Result.failure(Exception("Not logged in"))
+            val response = client.get("$BASE_URL/people/search") {
+                header("Authorization", "Bearer $token")
+                parameter("q", query.trim())
+                parameter("limit", limit.coerceIn(1, 30))
+                cursor?.let { parameter("cursor", it) }
             }
             if (response.status.isSuccess()) {
                 Result.success(response.body())
@@ -2107,14 +2183,14 @@ object ApiClient {
         }
     }
     
-    suspend fun cancelConnectionRequest(context: Context, connectionId: String): Result<Unit> {
+    suspend fun cancelConnectionRequest(context: Context, connectionId: String): Result<ConnectionResponse> {
         return try {
             val token = getToken(context) ?: return Result.failure(Exception("Not logged in"))
             val response = client.delete("$BASE_URL/connections/$connectionId/cancel") {
                 header("Authorization", "Bearer $token")
             }
             if (response.status.isSuccess()) {
-                Result.success(Unit)
+                Result.success(response.body())
             } else {
                 Result.failure(Exception("Failed to cancel request"))
             }
@@ -2123,14 +2199,14 @@ object ApiClient {
         }
     }
     
-    suspend fun acceptConnection(context: Context, connectionId: String): Result<Unit> {
+    suspend fun acceptConnection(context: Context, connectionId: String): Result<ConnectionResponse> {
         return try {
             val token = getToken(context) ?: return Result.failure(Exception("Not logged in"))
             val response = client.post("$BASE_URL/connections/$connectionId/accept") {
                 header("Authorization", "Bearer $token")
             }
             if (response.status.isSuccess()) {
-                Result.success(Unit)
+                Result.success(response.body())
             } else {
                 Result.failure(Exception("Failed to accept connection"))
             }
@@ -2139,14 +2215,14 @@ object ApiClient {
         }
     }
     
-    suspend fun rejectConnection(context: Context, connectionId: String): Result<Unit> {
+    suspend fun rejectConnection(context: Context, connectionId: String): Result<ConnectionResponse> {
         return try {
             val token = getToken(context) ?: return Result.failure(Exception("Not logged in"))
             val response = client.post("$BASE_URL/connections/$connectionId/reject") {
                 header("Authorization", "Bearer $token")
             }
             if (response.status.isSuccess()) {
-                Result.success(Unit)
+                Result.success(response.body())
             } else {
                 Result.failure(Exception("Failed to reject connection"))
             }

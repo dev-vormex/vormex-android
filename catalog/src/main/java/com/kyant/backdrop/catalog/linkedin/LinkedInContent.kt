@@ -537,6 +537,7 @@ fun LinkedInContent(
     var crossedPathsRequestKey by rememberSaveable { mutableIntStateOf(0) }
     var moreHubAnimationKey by rememberSaveable { mutableIntStateOf(0) }
     var viewingProfileUserId by remember { mutableStateOf<String?>(null) }
+    var viewingProfileTarget by remember { mutableStateOf<ProfileTarget?>(null) }
     var pendingSmartMatchDeepLinkUserId by remember { mutableStateOf<String?>(null) }
     var profileOpenedFromReels by remember { mutableStateOf(false) }
     var openChatWithUserId by remember { mutableStateOf<String?>(null) }
@@ -1897,7 +1898,13 @@ fun LinkedInContent(
                             contentColor = contentColor,
                             accentColor = accentColor,
                             findPeopleViewModel = findPeopleViewModel,
-                            onNavigateToProfile = { userId -> viewingProfileUserId = userId },
+                            onNavigateToProfile = { userId ->
+                                viewingProfileTarget = ProfileTarget(
+                                    userId = userId,
+                                    preview = findPeopleViewModel.findPersonById(userId)
+                                )
+                                viewingProfileUserId = userId
+                            },
                             reduceAnimations = reduceAnimations
                         )
                         2 -> com.kyant.backdrop.catalog.linkedin.posts.CreatePostScreen(
@@ -2878,10 +2885,14 @@ fun LinkedInContent(
                     ) {
 	                        ProfileScreen(
 	                            userId = userId,
+	                            profileTarget = viewingProfileTarget?.takeIf { it.userId == userId },
 	                            backdrop = backdrop,
 	                            contentColor = contentColor,
 	                            accentColor = accentColor,
-	                            onNavigateBack = { viewingProfileUserId = null },
+	                            onNavigateBack = {
+	                                viewingProfileUserId = null
+	                                viewingProfileTarget = null
+	                            },
 	                            onOpenProfile = { nextUserId -> viewingProfileUserId = nextUserId },
 	                            showStartConversation = profileConversationHasMessagesByUserId[userId] == false,
 	                            isPreparingConversationStarter = preparingConversationStarterForUserId == userId,

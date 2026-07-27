@@ -12,5 +12,5 @@ object VormexPerformancePolicy {
     const val PersistentFindPeopleCacheMaxAgeMillis = 24 * 60 * 60 * 1000L
     const val SearchResultsTtlMillis = 2 * 60 * 1000L
     const val NearbyPeopleTtlMillis = 90 * 1000L
-    const val SearchDebounceMillis = 300L
+    const val SearchDebounceMillis = 200L
 }

@@ -98,6 +98,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -180,6 +182,7 @@ private val RetroGameGreen = Color(0xFF28D17C)
 @Composable
 fun ProfileScreen(
     userId: String? = null,
+    profileTarget: ProfileTarget? = null,
     backdrop: LayerBackdrop,
     contentColor: Color,
     accentColor: Color,
@@ -359,14 +362,19 @@ fun ProfileScreen(
         }
     }
     
-    LaunchedEffect(userId) {
+    LaunchedEffect(userId, profileTarget) {
+        screenViewModel.seedPreview(profileTarget?.preview)
         screenViewModel.loadProfile(userId)
     }
     
     // Sections and dialogs resolve theme via LocalVormexAppearance; without this the
     // composition local is unset here and they silently fall back to the Light palette.
     CompositionLocalProvider(LocalVormexAppearance provides appearance) {
-        Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .semantics { contentDescription = "Profile screen" }
+        ) {
             // Prefer cached profile while refreshing (stale-while-revalidate). Checking isLoading first
             // would flash the skeleton on every tab revisit because loadProfile(forceRefresh) sets loading.
             when {
@@ -1796,8 +1804,9 @@ private fun ProfileContent(
     val listState = rememberLazyListState()
     val shouldLoadDeferredSections by remember(listState) {
         derivedStateOf {
-            // Header stays core-only; scrolling into About/lower sections opts into include=all.
-            (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) > 0
+            // Keep header/About core-only and request lower collections just before
+            // the first professional section reaches the viewport.
+            (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= 2
         }
     }
     val shouldLoadMoreFeed by remember(listState) {

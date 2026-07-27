@@ -41,5 +41,10 @@ internal class BoundedFreshCache<T>(
     }
 
     @Synchronized
+    fun removePrefix(prefix: String) {
+        entries.keys.removeAll { it.startsWith(prefix) }
+    }
+
+    @Synchronized
     internal fun sizeForTest(): Int = entries.size
 }

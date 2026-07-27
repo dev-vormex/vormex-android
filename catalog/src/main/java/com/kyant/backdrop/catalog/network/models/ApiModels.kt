@@ -466,6 +466,12 @@ data class StoryVisibility(
 // ==================== Find People Models ====================
 
 @Serializable
+data class PersonRelationship(
+    val status: String = "none",
+    val connectionId: String? = null
+)
+
+@Serializable
 data class PersonInfo(
     val id: String,
     val username: String? = null,
@@ -480,6 +486,8 @@ data class PersonInfo(
     val interests: List<String> = emptyList(),
     val isOnline: Boolean = false,
     val connectionStatus: String = "none", // none, pending_sent, pending_received, connected
+    val connectionId: String? = null,
+    val relationship: PersonRelationship? = null,
     val mutualConnections: Int = 0,
     val contactName: String? = null,
     val isInContacts: Boolean = false,
@@ -820,10 +828,26 @@ data class ConnectionRequest(
 )
 
 @Serializable
+data class ConnectionMutationPayload(
+    val id: String,
+    val status: String = "PENDING"
+)
+
+@Serializable
 data class ConnectionResponse(
     val connectionId: String? = null,
     val status: String = "pending_sent",
-    val message: String? = null
+    val message: String? = null,
+    val connection: ConnectionMutationPayload? = null,
+    val relationship: PersonRelationship? = null
+)
+
+fun ConnectionResponse.canonicalRelationship(
+    fallbackStatus: String
+): PersonRelationship = relationship ?: PersonRelationship(
+    status = status.takeIf { it in setOf("none", "pending_sent", "pending_received", "connected") }
+        ?: fallbackStatus,
+    connectionId = connection?.id ?: connectionId
 )
 
 @Serializable
@@ -1373,6 +1397,41 @@ data class FullProfileResponse(
     val certificates: List<Certificate> = emptyList(),
     val achievements: List<Achievement> = emptyList(),
     val viewerContext: ProfileViewerContext = ProfileViewerContext()
+)
+
+/** The default profile endpoint payload; heavy collections are intentionally absent. */
+@Serializable
+data class ProfileCoreResponse(
+    val user: ProfileUser,
+    val stats: ProfileStats,
+    val viewerContext: ProfileViewerContext = ProfileViewerContext()
+)
+
+@Serializable
+data class ProfileSectionsResponse(
+    val github: GitHubProfile = GitHubProfile(),
+    val skills: List<UserSkill> = emptyList(),
+    val experiences: List<Experience> = emptyList(),
+    val education: List<Education> = emptyList(),
+    val projects: List<Project> = emptyList(),
+    val certificates: List<Certificate> = emptyList(),
+    val achievements: List<Achievement> = emptyList()
+)
+
+fun ProfileCoreResponse.asFullProfile(): FullProfileResponse = FullProfileResponse(
+    user = user,
+    stats = stats,
+    viewerContext = viewerContext
+)
+
+fun FullProfileResponse.withSections(sections: ProfileSectionsResponse): FullProfileResponse = copy(
+    github = sections.github,
+    skills = sections.skills,
+    experiences = sections.experiences,
+    education = sections.education,
+    projects = sections.projects,
+    certificates = sections.certificates,
+    achievements = sections.achievements
 )
 
 @Serializable

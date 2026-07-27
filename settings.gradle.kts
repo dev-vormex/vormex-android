@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 rootProject.name = "Glass"
 include(":backdrop")
 include(":catalog")
+include(":macrobenchmark")
