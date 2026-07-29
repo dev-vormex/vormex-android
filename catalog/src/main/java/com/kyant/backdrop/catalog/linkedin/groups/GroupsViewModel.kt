@@ -13,6 +13,8 @@ import com.kyant.backdrop.catalog.network.PostsApiService
 import com.kyant.backdrop.catalog.network.models.*
 import com.kyant.backdrop.catalog.notifications.MessageNotificationManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -111,6 +113,8 @@ data class GroupChatUiState(
 class GroupsViewModel(private val context: Context) : ViewModel() {
     companion object {
         private const val TAG = "GroupsViewModel"
+        private const val GROUPS_CACHE_FRESH_MILLIS = 60_000L
+        private const val GROUPS_SEARCH_DEBOUNCE_MILLIS = 350L
     }
     
     // Hub state
@@ -122,6 +126,12 @@ class GroupsViewModel(private val context: Context) : ViewModel() {
     val chatState: StateFlow<GroupChatUiState> = _chatState.asStateFlow()
     
     private var currentUserId: String? = null
+    private var myGroupsJob: Job? = null
+    private var discoverGroupsJob: Job? = null
+    private var discoverSearchJob: Job? = null
+    private var pendingInvitesJob: Job? = null
+    private var categoriesJob: Job? = null
+    private var discoverRequestGeneration = 0L
     
     init {
         loadCurrentUser()
@@ -147,6 +157,9 @@ class GroupsViewModel(private val context: Context) : ViewModel() {
     
     fun setActiveTab(tab: GroupsTab) {
         _uiState.value = _uiState.value.copy(activeTab = tab, error = null)
+        if (tab != GroupsTab.DISCOVER) {
+            discoverSearchJob?.cancel()
+        }
         when (tab) {
             GroupsTab.MY_GROUPS -> loadMyGroups()
             GroupsTab.DISCOVER -> loadDiscoverGroups()
@@ -155,11 +168,16 @@ class GroupsViewModel(private val context: Context) : ViewModel() {
     }
     
     fun loadMyGroups(refresh: Boolean = false) {
-        if (_uiState.value.isLoading && !refresh && _uiState.value.myGroups.isNotEmpty()) return
+        if (myGroupsJob?.isActive == true) return
         
-        viewModelScope.launch {
+        myGroupsJob = viewModelScope.launch {
             val ownerId = cacheOwnerId()
-            val cached = if (!refresh) GroupsLocalCache.readMyGroups(context, ownerId) else null
+            val cachedSnapshot = if (!refresh) {
+                GroupsLocalCache.readMyGroupsSnapshot(context, ownerId)
+            } else {
+                null
+            }
+            val cached = cachedSnapshot?.value
             if (cached != null) {
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
@@ -174,6 +192,10 @@ class GroupsViewModel(private val context: Context) : ViewModel() {
                     error = null,
                     currentPage = if (refresh) 1 else _uiState.value.currentPage
                 )
+            }
+
+            if (cachedSnapshot?.isFresh(GROUPS_CACHE_FRESH_MILLIS) == true) {
+                return@launch
             }
             
             GroupsApiService.getMyGroups(context, page = 1).fold(
@@ -198,17 +220,19 @@ class GroupsViewModel(private val context: Context) : ViewModel() {
     }
     
     fun loadDiscoverGroups(refresh: Boolean = false) {
-        if (_uiState.value.isLoading && !refresh && _uiState.value.discoverGroups.isNotEmpty()) return
+        val requestGeneration = ++discoverRequestGeneration
+        discoverGroupsJob?.cancel()
         
-        viewModelScope.launch {
+        discoverGroupsJob = viewModelScope.launch {
             val ownerId = cacheOwnerId()
             val search = _uiState.value.searchQuery.takeIf { it.isNotBlank() }
             val category = _uiState.value.selectedCategory
-            val cached = if (!refresh) {
-                GroupsLocalCache.readDiscoverGroups(context, ownerId, search, category)
+            val cachedSnapshot = if (!refresh) {
+                GroupsLocalCache.readDiscoverGroupsSnapshot(context, ownerId, search, category)
             } else {
                 null
             }
+            val cached = cachedSnapshot?.value
             if (cached != null) {
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
@@ -220,13 +244,21 @@ class GroupsViewModel(private val context: Context) : ViewModel() {
             } else {
                 _uiState.value = _uiState.value.copy(isLoading = true, error = null)
             }
+
+            if (cachedSnapshot?.isFresh(GROUPS_CACHE_FRESH_MILLIS) == true) {
+                return@launch
+            }
             
-            GroupsApiService.discoverGroups(
+            val result = GroupsApiService.discoverGroups(
                 context = context,
                 search = search,
                 category = category,
                 page = 1
-            ).fold(
+            )
+            if (requestGeneration != discoverRequestGeneration) {
+                return@launch
+            }
+            result.fold(
                 onSuccess = { response ->
                     GroupsLocalCache.writeDiscoverGroups(context, ownerId, search, category, response)
                     _uiState.value = _uiState.value.copy(
@@ -248,9 +280,12 @@ class GroupsViewModel(private val context: Context) : ViewModel() {
     }
     
     fun loadPendingInvites() {
-        viewModelScope.launch {
+        if (pendingInvitesJob?.isActive == true) return
+
+        pendingInvitesJob = viewModelScope.launch {
             val ownerId = cacheOwnerId()
-            val cached = GroupsLocalCache.readPendingInvites(context, ownerId)
+            val cachedSnapshot = GroupsLocalCache.readPendingInvitesSnapshot(context, ownerId)
+            val cached = cachedSnapshot?.value
             if (cached != null) {
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
@@ -259,6 +294,10 @@ class GroupsViewModel(private val context: Context) : ViewModel() {
                 )
             } else {
                 _uiState.value = _uiState.value.copy(isLoading = true, error = null)
+            }
+
+            if (cachedSnapshot?.isFresh(GROUPS_CACHE_FRESH_MILLIS) == true) {
+                return@launch
             }
             
             GroupsApiService.getPendingInvites(context).fold(
@@ -280,9 +319,15 @@ class GroupsViewModel(private val context: Context) : ViewModel() {
     }
     
     fun loadCategories() {
-        viewModelScope.launch {
-            GroupsLocalCache.readCategories(context)?.let { cached ->
+        if (categoriesJob?.isActive == true) return
+
+        categoriesJob = viewModelScope.launch {
+            val cachedSnapshot = GroupsLocalCache.readCategoriesSnapshot(context)
+            cachedSnapshot?.value?.let { cached ->
                 _uiState.value = _uiState.value.copy(categories = cached.categories)
+            }
+            if (cachedSnapshot?.isFresh(GROUPS_CACHE_FRESH_MILLIS) == true) {
+                return@launch
             }
             GroupsApiService.getCategories(context).fold(
                 onSuccess = { response ->
@@ -297,13 +342,18 @@ class GroupsViewModel(private val context: Context) : ViewModel() {
     fun setSearchQuery(query: String) {
         _uiState.value = _uiState.value.copy(searchQuery = query)
         if (_uiState.value.activeTab == GroupsTab.DISCOVER) {
-            loadDiscoverGroups(refresh = true)
+            discoverSearchJob?.cancel()
+            discoverSearchJob = viewModelScope.launch {
+                delay(GROUPS_SEARCH_DEBOUNCE_MILLIS)
+                loadDiscoverGroups(refresh = true)
+            }
         }
     }
     
     fun setSelectedCategory(category: String?) {
         _uiState.value = _uiState.value.copy(selectedCategory = category)
         if (_uiState.value.activeTab == GroupsTab.DISCOVER) {
+            discoverSearchJob?.cancel()
             loadDiscoverGroups(refresh = true)
         }
     }

@@ -15,6 +15,15 @@ import kotlinx.serialization.json.Json
 
 private const val GROUPS_CACHE_PREFS = "vormex_groups_local_cache"
 
+internal data class GroupsCacheSnapshot<T>(
+    val value: T,
+    val savedAtMillis: Long
+) {
+    fun isFresh(maxAgeMillis: Long, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        return maxAgeMillis > 0L && nowMillis - savedAtMillis <= maxAgeMillis
+    }
+}
+
 private val groupsCacheJson = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
@@ -45,8 +54,17 @@ private data class CachedCirclesResponse(
 )
 
 object GroupsLocalCache {
+    internal suspend fun readMyGroupsSnapshot(
+        context: Context,
+        userId: String?
+    ): GroupsCacheSnapshot<GroupsResponse>? {
+        val cached = readCache<CachedGroupsResponse>(context, key("groups_my", userId))
+            ?: return null
+        return GroupsCacheSnapshot(cached.response, cached.savedAtMillis)
+    }
+
     suspend fun readMyGroups(context: Context, userId: String?): GroupsResponse? {
-        return readCache<CachedGroupsResponse>(context, key("groups_my", userId))?.response
+        return readMyGroupsSnapshot(context, userId)?.value
     }
 
     suspend fun writeMyGroups(context: Context, userId: String?, response: GroupsResponse) {
@@ -59,10 +77,20 @@ object GroupsLocalCache {
         search: String?,
         category: String?
     ): GroupsResponse? {
-        return readCache<CachedGroupsResponse>(
+        return readDiscoverGroupsSnapshot(context, userId, search, category)?.value
+    }
+
+    internal suspend fun readDiscoverGroupsSnapshot(
+        context: Context,
+        userId: String?,
+        search: String?,
+        category: String?
+    ): GroupsCacheSnapshot<GroupsResponse>? {
+        val cached = readCache<CachedGroupsResponse>(
             context,
             key("groups_discover", userId, filterKey(search), filterKey(category))
-        )?.response
+        ) ?: return null
+        return GroupsCacheSnapshot(cached.response, cached.savedAtMillis)
     }
 
     suspend fun writeDiscoverGroups(
@@ -80,7 +108,16 @@ object GroupsLocalCache {
     }
 
     suspend fun readPendingInvites(context: Context, userId: String?): GroupInvitesResponse? {
-        return readCache<CachedGroupInvitesResponse>(context, key("groups_invites", userId))?.response
+        return readPendingInvitesSnapshot(context, userId)?.value
+    }
+
+    internal suspend fun readPendingInvitesSnapshot(
+        context: Context,
+        userId: String?
+    ): GroupsCacheSnapshot<GroupInvitesResponse>? {
+        val cached = readCache<CachedGroupInvitesResponse>(context, key("groups_invites", userId))
+            ?: return null
+        return GroupsCacheSnapshot(cached.response, cached.savedAtMillis)
     }
 
     suspend fun writePendingInvites(
@@ -92,7 +129,17 @@ object GroupsLocalCache {
     }
 
     suspend fun readCategories(context: Context): GroupCategoriesResponse? {
-        return readCache<CachedGroupCategoriesResponse>(context, key("groups_categories", null))?.response
+        return readCategoriesSnapshot(context)?.value
+    }
+
+    internal suspend fun readCategoriesSnapshot(
+        context: Context
+    ): GroupsCacheSnapshot<GroupCategoriesResponse>? {
+        val cached = readCache<CachedGroupCategoriesResponse>(
+            context,
+            key("groups_categories", null)
+        ) ?: return null
+        return GroupsCacheSnapshot(cached.response, cached.savedAtMillis)
     }
 
     suspend fun writeCategories(context: Context, response: GroupCategoriesResponse) {
