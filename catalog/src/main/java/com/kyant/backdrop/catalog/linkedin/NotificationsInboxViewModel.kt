@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.kyant.backdrop.catalog.network.ApiClient
+import com.kyant.backdrop.catalog.network.HackathonsApiService
 import com.kyant.backdrop.catalog.network.models.Notification
 import com.kyant.backdrop.catalog.network.models.NotificationsResponse
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +17,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+
+internal const val HACKATHON_APPLICATION_STATUS_KEY = "_localHackathonApplicationStatus"
 
 data class NotificationsInboxUiState(
     val isLoading: Boolean = false,
@@ -24,6 +30,7 @@ data class NotificationsInboxUiState(
     val unreadOnly: Boolean = false,
     val notifications: List<Notification> = emptyList(),
     val respondingCollabInviteIds: Set<String> = emptySet(),
+    val respondingHackathonApplicationIds: Set<String> = emptySet(),
     val unreadCount: Int = 0,
     val error: String? = null
 )
@@ -82,7 +89,7 @@ class NotificationsInboxViewModel(
             }
 
             allNotifications = if (requestAfterCursor == null) {
-                response.notifications.sortedNewestFirst()
+                preserveLocalHackathonApplicationStatuses(response.notifications).sortedNewestFirst()
             } else {
                 mergeNotifications(allNotifications, response.notifications)
             }
@@ -200,6 +207,60 @@ class NotificationsInboxViewModel(
         }
     }
 
+    fun respondToHackathonApplication(
+        notificationId: String,
+        applicationId: String,
+        action: String
+    ) {
+        val normalizedAction = action.lowercase()
+        if (normalizedAction !in setOf("accept", "reject")) return
+        if (applicationId in _uiState.value.respondingHackathonApplicationIds) return
+
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(
+                respondingHackathonApplicationIds =
+                    _uiState.value.respondingHackathonApplicationIds + applicationId,
+                error = null
+            )
+
+            HackathonsApiService.respondToApplication(
+                context = context,
+                applicationId = applicationId,
+                action = normalizedAction
+            ).onSuccess { response ->
+                val status = response.application.status.ifBlank {
+                    if (normalizedAction == "accept") "accepted" else "rejected"
+                }
+                allNotifications = allNotifications.map { notification ->
+                    if (notification.id == notificationId) {
+                        notification.copy(
+                            data = notification.data.orEmpty() +
+                                (HACKATHON_APPLICATION_STATUS_KEY to JsonPrimitive(status))
+                        )
+                    } else {
+                        notification
+                    }
+                }
+                _uiState.value = _uiState.value.copy(
+                    notifications = visibleNotifications(),
+                    respondingHackathonApplicationIds =
+                        _uiState.value.respondingHackathonApplicationIds - applicationId
+                )
+                persistCache()
+                markAsRead(listOf(notificationId))
+            }.onFailure { error ->
+                _uiState.value = _uiState.value.copy(
+                    error = error.message ?: "Failed to respond to the hackathon team request"
+                )
+            }
+
+            _uiState.value = _uiState.value.copy(
+                respondingHackathonApplicationIds =
+                    _uiState.value.respondingHackathonApplicationIds - applicationId
+            )
+        }
+    }
+
     private suspend fun hydrateCacheIfNeeded() {
         if (cacheHydrated) return
         cacheHydrated = true
@@ -270,9 +331,36 @@ class NotificationsInboxViewModel(
     ): List<Notification> {
         val merged = existing.associateBy { it.id }.toMutableMap()
         incoming.forEach { notification ->
-            merged[notification.id] = notification
+            merged[notification.id] = notification.withLocalHackathonApplicationStatusFrom(
+                merged[notification.id]
+            )
         }
         return merged.values.toList().sortedNewestFirst()
+    }
+
+    private fun preserveLocalHackathonApplicationStatuses(
+        incoming: List<Notification>
+    ): List<Notification> {
+        val existingById = allNotifications.associateBy { it.id }
+        return incoming.map { notification ->
+            notification.withLocalHackathonApplicationStatusFrom(existingById[notification.id])
+        }
+    }
+
+    private fun Notification.withLocalHackathonApplicationStatusFrom(
+        existing: Notification?
+    ): Notification {
+        val localStatus = existing
+            ?.data
+            ?.get(HACKATHON_APPLICATION_STATUS_KEY)
+            ?.jsonPrimitive
+            ?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+            ?: return this
+        return copy(
+            data = data.orEmpty() +
+                (HACKATHON_APPLICATION_STATUS_KEY to JsonPrimitive(localStatus))
+        )
     }
 
     private fun List<Notification>.sortedNewestFirst(): List<Notification> =

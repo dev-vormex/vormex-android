@@ -86,8 +86,12 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -162,9 +166,44 @@ fun FindPeopleScreenNew(
     // One shimmer for all Find skeletons (avoids N× infinite transitions).
     val listShimmerBrush = findPeopleShimmerBrush(isLightTheme)
     
-    val isScrolled = false
+    var isScrolled by remember { mutableStateOf(false) }
+    val collapseThresholdPx = with(LocalDensity.current) { 12.dp.toPx() }
+    val findScrollConnection = remember(collapseThresholdPx) {
+        object : NestedScrollConnection {
+            private var accumulatedScroll = 0f
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                val verticalScroll = consumed.y
+                when {
+                    verticalScroll < 0f -> {
+                        if (accumulatedScroll > 0f) accumulatedScroll = 0f
+                        accumulatedScroll += verticalScroll
+                        if (accumulatedScroll <= -collapseThresholdPx) {
+                            isScrolled = true
+                            accumulatedScroll = 0f
+                        }
+                    }
+
+                    verticalScroll > 0f -> {
+                        if (accumulatedScroll < 0f) accumulatedScroll = 0f
+                        accumulatedScroll += verticalScroll
+                        if (accumulatedScroll >= collapseThresholdPx) {
+                            isScrolled = false
+                            accumulatedScroll = 0f
+                        }
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
     val hideTabsForSearch =
         uiState.selectedTab == FindPeopleTab.ALL_PEOPLE && uiState.searchQuery.isNotBlank()
+    val showFindControls = !isScrolled || hideTabsForSearch
     val navigateToProfile: (String) -> Unit = { userId ->
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
@@ -186,6 +225,7 @@ fun FindPeopleScreenNew(
     }
 
     LaunchedEffect(uiState.selectedTab) {
+        isScrolled = false
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
     }
@@ -195,113 +235,122 @@ fun FindPeopleScreenNew(
             Modifier
                 .fillMaxSize()
                 .padding(horizontal = 12.dp)
+                .nestedScroll(findScrollConnection)
         ) {
             Spacer(Modifier.height(4.dp))
 
-            FindPeopleControlsCard(
-                backdrop = backdrop,
-                contentColor = contentColor,
-                accentColor = accentColor,
-                isGlassTheme = isGlassTheme,
-                isLightTheme = isLightTheme,
-                reduceAnimations = reduceAnimations,
-                isSearchActive = hideTabsForSearch,
-                selectedTab = uiState.selectedTab,
-                onTabSelected = { findPeopleViewModel.selectTab(it) },
-                searchQuery = uiState.searchQuery,
-                normalizedQuery = uiState.searchQuery.trim().lowercase(),
-                isLoading = uiState.isLoadingAllPeople,
-                displayMode = uiState.allPeopleDisplayMode,
-                filterOptions = uiState.filterOptions,
-                selectedCollege = uiState.selectedCollege,
-                selectedBranch = uiState.selectedBranch,
-                selectedGraduationYear = uiState.selectedGraduationYear,
-                selectedSkillLevel = uiState.selectedSkillLevel,
-                selectedIntent = uiState.selectedIntent,
-                selectedAvailability = uiState.selectedAvailability,
-                verifiedOnly = uiState.verifiedOnly,
-                discoveryRadiusKm = uiState.discoveryRadiusKm,
-                discoveryScope = uiState.discoveryScope,
-                isDiscoveryPremiumUnlocked = uiState.isDiscoveryPremiumUnlocked,
-                savedSearches = uiState.savedDiscoverySearches,
-                isLoadingSavedSearches = uiState.isLoadingSavedDiscoverySearches,
-                isSavingSearch = uiState.isSavingDiscoverySearch,
-                savedSearchMessage = uiState.savedDiscoverySearchMessage,
-                savedSearchError = uiState.savedDiscoverySearchError,
-                recentlyViewedProfiles = uiState.recentlyViewedProfiles,
-                isLoadingRecentlyViewedProfiles = uiState.isLoadingRecentlyViewedProfiles,
-                recentlyViewedProfilesError = uiState.recentlyViewedProfilesError,
-                isFilterExpanded = uiState.isFilterExpanded,
-                onSearchQueryChange = { findPeopleViewModel.updateSearchQuery(it) },
-                onToggleFilter = { findPeopleViewModel.toggleFilterExpanded() },
-                onDisplayModeSelected = { findPeopleViewModel.setAllPeopleDisplayMode(it) },
-                onCollegeSelected = { findPeopleViewModel.setCollegeFilter(it) },
-                onBranchSelected = { findPeopleViewModel.setBranchFilter(it) },
-                onYearSelected = { findPeopleViewModel.setGraduationYearFilter(it) },
-                onSkillLevelSelected = { findPeopleViewModel.setSkillLevelFilter(it) },
-                onIntentSelected = { findPeopleViewModel.setIntentFilter(it) },
-                onAvailabilitySelected = { findPeopleViewModel.setAvailabilityFilter(it) },
-                onVerifiedOnlyChanged = { findPeopleViewModel.setVerifiedOnlyFilter(it) },
-                onDiscoveryRadiusSelected = { findPeopleViewModel.setDiscoveryRadius(it) },
-                onDiscoveryScopeSelected = { findPeopleViewModel.setDiscoveryScope(it) },
-                onSaveSearch = { findPeopleViewModel.saveCurrentDiscoverySearch() },
-                onOpenSavedSearches = { findPeopleViewModel.loadSavedDiscoverySearches(forceRefresh = true) },
-                onSavedSearchSelected = { findPeopleViewModel.applySavedDiscoverySearch(it) },
-                onSavedSearchDeleted = { findPeopleViewModel.deleteSavedDiscoverySearch(it) },
-                onOpenRecentlyViewedProfiles = { findPeopleViewModel.loadRecentlyViewedProfiles(forceRefresh = true) },
-                onRecentProfileSelected = navigateToProfile,
-                onClearFilters = { findPeopleViewModel.clearFilters() }
-            )
-
-            Spacer(Modifier.height(8.dp))
-            
-            // Connection Limit Indicator (only show if not scrolled)
-            AnimatedVisibility(visible = !isScrolled && !hideTabsForSearch) {
+            AnimatedVisibility(
+                visible = showFindControls,
+                enter = expandVertically(
+                    expandFrom = Alignment.Top,
+                    animationSpec = tween(if (reduceAnimations) 0 else 220)
+                ) + fadeIn(animationSpec = tween(if (reduceAnimations) 0 else 160)),
+                exit = shrinkVertically(
+                    shrinkTowards = Alignment.Top,
+                    animationSpec = tween(if (reduceAnimations) 0 else 180)
+                ) + fadeOut(animationSpec = tween(if (reduceAnimations) 0 else 120))
+            ) {
                 Column {
-                    ConnectionLimitIndicator(
-                        limitData = retentionState.connectionLimit,
+                    FindPeopleControlsCard(
+                        backdrop = backdrop,
                         contentColor = contentColor,
-                        accentColor = accentColor
+                        accentColor = accentColor,
+                        isGlassTheme = isGlassTheme,
+                        isLightTheme = isLightTheme,
+                        reduceAnimations = reduceAnimations,
+                        isSearchActive = hideTabsForSearch,
+                        selectedTab = uiState.selectedTab,
+                        onTabSelected = { findPeopleViewModel.selectTab(it) },
+                        searchQuery = uiState.searchQuery,
+                        normalizedQuery = uiState.searchQuery.trim().lowercase(),
+                        isLoading = uiState.isLoadingAllPeople,
+                        displayMode = uiState.allPeopleDisplayMode,
+                        filterOptions = uiState.filterOptions,
+                        selectedCollege = uiState.selectedCollege,
+                        selectedBranch = uiState.selectedBranch,
+                        selectedGraduationYear = uiState.selectedGraduationYear,
+                        selectedSkillLevel = uiState.selectedSkillLevel,
+                        selectedIntent = uiState.selectedIntent,
+                        selectedAvailability = uiState.selectedAvailability,
+                        verifiedOnly = uiState.verifiedOnly,
+                        discoveryRadiusKm = uiState.discoveryRadiusKm,
+                        discoveryScope = uiState.discoveryScope,
+                        isDiscoveryPremiumUnlocked = uiState.isDiscoveryPremiumUnlocked,
+                        savedSearches = uiState.savedDiscoverySearches,
+                        isLoadingSavedSearches = uiState.isLoadingSavedDiscoverySearches,
+                        isSavingSearch = uiState.isSavingDiscoverySearch,
+                        savedSearchMessage = uiState.savedDiscoverySearchMessage,
+                        savedSearchError = uiState.savedDiscoverySearchError,
+                        recentlyViewedProfiles = uiState.recentlyViewedProfiles,
+                        isLoadingRecentlyViewedProfiles = uiState.isLoadingRecentlyViewedProfiles,
+                        recentlyViewedProfilesError = uiState.recentlyViewedProfilesError,
+                        isFilterExpanded = uiState.isFilterExpanded,
+                        onSearchQueryChange = { findPeopleViewModel.updateSearchQuery(it) },
+                        onToggleFilter = { findPeopleViewModel.toggleFilterExpanded() },
+                        onDisplayModeSelected = { findPeopleViewModel.setAllPeopleDisplayMode(it) },
+                        onCollegeSelected = { findPeopleViewModel.setCollegeFilter(it) },
+                        onBranchSelected = { findPeopleViewModel.setBranchFilter(it) },
+                        onYearSelected = { findPeopleViewModel.setGraduationYearFilter(it) },
+                        onSkillLevelSelected = { findPeopleViewModel.setSkillLevelFilter(it) },
+                        onIntentSelected = { findPeopleViewModel.setIntentFilter(it) },
+                        onAvailabilitySelected = { findPeopleViewModel.setAvailabilityFilter(it) },
+                        onVerifiedOnlyChanged = { findPeopleViewModel.setVerifiedOnlyFilter(it) },
+                        onDiscoveryRadiusSelected = { findPeopleViewModel.setDiscoveryRadius(it) },
+                        onDiscoveryScopeSelected = { findPeopleViewModel.setDiscoveryScope(it) },
+                        onSaveSearch = { findPeopleViewModel.saveCurrentDiscoverySearch() },
+                        onOpenSavedSearches = { findPeopleViewModel.loadSavedDiscoverySearches(forceRefresh = true) },
+                        onSavedSearchSelected = { findPeopleViewModel.applySavedDiscoverySearch(it) },
+                        onSavedSearchDeleted = { findPeopleViewModel.deleteSavedDiscoverySearch(it) },
+                        onOpenRecentlyViewedProfiles = { findPeopleViewModel.loadRecentlyViewedProfiles(forceRefresh = true) },
+                        onRecentProfileSelected = navigateToProfile,
+                        onClearFilters = { findPeopleViewModel.clearFilters() }
                     )
+
                     Spacer(Modifier.height(8.dp))
+
+                    if (!hideTabsForSearch) {
+                        ConnectionLimitIndicator(
+                            limitData = retentionState.connectionLimit,
+                            contentColor = contentColor,
+                            accentColor = accentColor
+                        )
+                        Spacer(Modifier.height(8.dp))
+
+                        VariableRewardsSection(
+                            // Daily Matches
+                            dailyMatches = uiState.dailyMatches,
+                            dailyMatchCount = uiState.dailyMatchCount,
+                            surpriseMessage = uiState.surpriseMessage,
+                            showDailyMatchesBanner = uiState.showDailyMatchesBanner,
+                            // Hidden Gem
+                            hiddenGem = uiState.hiddenGem,
+                            hiddenGemMessage = uiState.hiddenGemMessage,
+                            showHiddenGemCard = uiState.showHiddenGemCard,
+                            // Trending
+                            isTrending = uiState.isTrending,
+                            trendingRank = uiState.trendingRank,
+                            trendingViewsToday = uiState.trendingViewsToday,
+                            trendingMessage = uiState.trendingMessage,
+                            showTrendingBanner = uiState.showTrendingBanner,
+                            // Backdrop & styling
+                            backdrop = backdrop,
+                            contentColor = contentColor,
+                            accentColor = accentColor,
+                            // Actions
+                            onMatchClick = navigateToProfile,
+                            onHiddenGemViewProfile = {
+                                uiState.hiddenGem?.id?.let(navigateToProfile)
+                            },
+                            onHiddenGemConnect = {
+                                uiState.hiddenGem?.id?.let { findPeopleViewModel.performConnectionAction(it) }
+                            },
+                            onViewTrendingStats = { /* TODO: Navigate to profile stats */ },
+                            onDismissDailyMatches = { findPeopleViewModel.dismissDailyMatchesBanner() },
+                            onDismissHiddenGem = { findPeopleViewModel.dismissHiddenGemCard() },
+                            onDismissTrending = { findPeopleViewModel.dismissTrendingBanner() }
+                        )
+                    }
                 }
-            }
-            
-            // Variable Rewards Section (collapse when scrolled)
-            AnimatedVisibility(visible = !isScrolled && !hideTabsForSearch) {
-                VariableRewardsSection(
-                    // Daily Matches
-                    dailyMatches = uiState.dailyMatches,
-                    dailyMatchCount = uiState.dailyMatchCount,
-                    surpriseMessage = uiState.surpriseMessage,
-                    showDailyMatchesBanner = uiState.showDailyMatchesBanner,
-                    // Hidden Gem
-                    hiddenGem = uiState.hiddenGem,
-                    hiddenGemMessage = uiState.hiddenGemMessage,
-                    showHiddenGemCard = uiState.showHiddenGemCard,
-                    // Trending
-                    isTrending = uiState.isTrending,
-                    trendingRank = uiState.trendingRank,
-                    trendingViewsToday = uiState.trendingViewsToday,
-                    trendingMessage = uiState.trendingMessage,
-                    showTrendingBanner = uiState.showTrendingBanner,
-                    // Backdrop & styling
-                    backdrop = backdrop,
-                    contentColor = contentColor,
-                    accentColor = accentColor,
-                    // Actions
-                    onMatchClick = navigateToProfile,
-                    onHiddenGemViewProfile = { 
-                        uiState.hiddenGem?.id?.let(navigateToProfile)
-                    },
-                    onHiddenGemConnect = {
-                        uiState.hiddenGem?.id?.let { findPeopleViewModel.performConnectionAction(it) }
-                    },
-                    onViewTrendingStats = { /* TODO: Navigate to profile stats */ },
-                    onDismissDailyMatches = { findPeopleViewModel.dismissDailyMatchesBanner() },
-                    onDismissHiddenGem = { findPeopleViewModel.dismissHiddenGemCard() },
-                    onDismissTrending = { findPeopleViewModel.dismissTrendingBanner() }
-                )
             }
             
             // Content based on selected tab

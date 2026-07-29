@@ -47,6 +47,9 @@ data class NotificationDeepLink(
     val parentCommentId: String? = null,
     val conversationId: String? = null,
     val groupId: String? = null,
+    val hackathonId: String? = null,
+    val hackathonTeamId: String? = null,
+    val hackathonApplicationId: String? = null,
     val groupInviteCode: String? = null,
     val referralCode: String? = null,
     val authMode: String? = null,
@@ -184,6 +187,10 @@ class MainActivity : ComponentActivity() {
             val conversationId = intent.getStringExtra(VormexMessagingService.EXTRA_CONVERSATION_ID)
             val groupId = intent.getStringExtra(VormexMessagingService.EXTRA_GROUP_ID)
             val tab = intent.getStringExtra(VormexMessagingService.EXTRA_TAB)
+            val hackathonId = intent.getStringExtra(VormexMessagingService.EXTRA_HACKATHON_ID)
+            val hackathonTeamId = intent.getStringExtra(VormexMessagingService.EXTRA_HACKATHON_TEAM_ID)
+            val hackathonApplicationId =
+                intent.getStringExtra(VormexMessagingService.EXTRA_HACKATHON_APPLICATION_ID)
             
             Log.d(TAG, "Handling deep link: action=$action, userId=$userId, postId=$postId, reelId=$reelId, commentId=$commentId, conversationId=$conversationId, groupId=$groupId")
             
@@ -197,6 +204,9 @@ class MainActivity : ComponentActivity() {
                 parentCommentId = parentCommentId,
                 conversationId = conversationId,
                 groupId = groupId,
+                hackathonId = hackathonId,
+                hackathonTeamId = hackathonTeamId,
+                hackathonApplicationId = hackathonApplicationId,
                 tab = tab
             )
         }

@@ -608,6 +608,7 @@ fun LinkedInContent(
     var showSkillSwapScreen by remember { mutableStateOf(false) }
     var skillSwapInitialTab by remember { mutableStateOf("discover") }
     var showHackathonBoardScreen by remember { mutableStateOf(false) }
+    var pendingHackathonApplicationId by remember { mutableStateOf<String?>(null) }
     var showAgentSheet by remember { mutableStateOf(false) }
     var minimizeAgentSheetForVoice by remember { mutableStateOf(false) }
     var autoMinimizedAgentSheetForActiveVoice by remember { mutableStateOf(false) }
@@ -714,6 +715,7 @@ fun LinkedInContent(
         showSkillSwapScreen = false
         skillSwapInitialTab = "discover"
         showHackathonBoardScreen = false
+        pendingHackathonApplicationId = null
         showAgentSheet = false
         minimizeAgentSheetForVoice = false
         autoMinimizedAgentSheetForActiveVoice = false
@@ -1037,6 +1039,7 @@ fun LinkedInContent(
                 VormexMessagingService.ACTION_HACKATHONS -> {
                     selectedTab = 3
                     showFullMoreScreen = false
+                    pendingHackathonApplicationId = link.hackathonApplicationId
                     showHackathonBoardScreen = true
                 }
                 VormexMessagingService.ACTION_SKILL_SWAP -> {
@@ -3474,6 +3477,13 @@ fun LinkedInContent(
                             showFullMoreScreen = false
                             skillSwapInitialTab = tab ?: "requests"
                             showSkillSwapScreen = true
+                        },
+                        onOpenHackathons = { applicationId ->
+                            showNotificationsInbox = false
+                            selectedTab = 3
+                            showFullMoreScreen = false
+                            pendingHackathonApplicationId = applicationId
+                            showHackathonBoardScreen = true
                         }
                     )
                 }
@@ -3651,7 +3661,11 @@ fun LinkedInContent(
                         backdrop = backdrop,
                         contentColor = contentColor,
                         accentColor = accentColor,
-                        onNavigateBack = { showHackathonBoardScreen = false },
+                        initialApplicationId = pendingHackathonApplicationId,
+                        onNavigateBack = {
+                            showHackathonBoardScreen = false
+                            pendingHackathonApplicationId = null
+                        },
                         onOpenGroupChat = { groupId ->
                             showHackathonBoardScreen = false
                             showGroupSettingsScreen = false

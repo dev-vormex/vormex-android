@@ -96,6 +96,9 @@ class VormexMessagingService : FirebaseMessagingService() {
         const val EXTRA_GROUP_ID = "group_id"
         const val EXTRA_CONNECTION_ID = "connection_id"
         const val EXTRA_TAB = "tab"
+        const val EXTRA_HACKATHON_ID = "hackathon_id"
+        const val EXTRA_HACKATHON_TEAM_ID = "hackathon_team_id"
+        const val EXTRA_HACKATHON_APPLICATION_ID = "hackathon_application_id"
 
         /**
          * Get current FCM token
@@ -345,6 +348,9 @@ class VormexMessagingService : FirebaseMessagingService() {
                     type.contains("hackathon", ignoreCase = true) ||
                     data["screen"].equals("hackathons", ignoreCase = true) -> {
                         putExtra(EXTRA_ACTION, ACTION_HACKATHONS)
+                        data["hackathonId"]?.let { putExtra(EXTRA_HACKATHON_ID, it) }
+                        data["teamId"]?.let { putExtra(EXTRA_HACKATHON_TEAM_ID, it) }
+                        data["applicationId"]?.let { putExtra(EXTRA_HACKATHON_APPLICATION_ID, it) }
                     }
                     type.contains("skill_swap", ignoreCase = true) ||
                     data["screen"].equals("skill_swap", ignoreCase = true) -> {

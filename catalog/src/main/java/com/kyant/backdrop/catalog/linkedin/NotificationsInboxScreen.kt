@@ -74,7 +74,8 @@ private enum class NotificationDestinationKind {
     Profile,
     Network,
     GrowthHub,
-    SkillSwap
+    SkillSwap,
+    Hackathons
 }
 
 private data class NotificationSection(
@@ -119,7 +120,8 @@ fun NotificationsInboxScreen(
     onOpenConversation: (String) -> Unit = {},
     onOpenNetwork: () -> Unit = {},
     onOpenGrowthHub: () -> Unit = {},
-    onOpenSkillSwap: (String?) -> Unit = {}
+    onOpenSkillSwap: (String?) -> Unit = {},
+    onOpenHackathons: (String?) -> Unit = {}
 ) {
     val context = LocalContext.current
     val viewModel: NotificationsInboxViewModel =
@@ -211,6 +213,10 @@ fun NotificationsInboxScreen(
                                         contentColor = contentColor,
                                         accentColor = accentColor,
                                         isRespondingCollabInvite = item.notification.id in uiState.respondingCollabInviteIds,
+                                        isRespondingHackathonApplication =
+                                            item.notification.hackathonApplicationId()?.let { applicationId ->
+                                                applicationId in uiState.respondingHackathonApplicationIds
+                                            } == true,
                                         onAcceptCollabInvite = {
                                             item.notification.collabInvitePostId()?.let { postId ->
                                                 viewModel.respondToCollabInvite(item.notification.id, postId, true)
@@ -219,6 +225,24 @@ fun NotificationsInboxScreen(
                                         onDeclineCollabInvite = {
                                             item.notification.collabInvitePostId()?.let { postId ->
                                                 viewModel.respondToCollabInvite(item.notification.id, postId, false)
+                                            }
+                                        },
+                                        onAcceptHackathonApplication = {
+                                            item.notification.hackathonApplicationId()?.let { applicationId ->
+                                                viewModel.respondToHackathonApplication(
+                                                    notificationId = item.notification.id,
+                                                    applicationId = applicationId,
+                                                    action = "accept"
+                                                )
+                                            }
+                                        },
+                                        onDeclineHackathonApplication = {
+                                            item.notification.hackathonApplicationId()?.let { applicationId ->
+                                                viewModel.respondToHackathonApplication(
+                                                    notificationId = item.notification.id,
+                                                    applicationId = applicationId,
+                                                    action = "reject"
+                                                )
                                             }
                                         },
                                         onClick = {
@@ -232,7 +256,8 @@ fun NotificationsInboxScreen(
                                                 onOpenConversation = onOpenConversation,
                                                 onOpenNetwork = onOpenNetwork,
                                                 onOpenGrowthHub = onOpenGrowthHub,
-                                                onOpenSkillSwap = onOpenSkillSwap
+                                                onOpenSkillSwap = onOpenSkillSwap,
+                                                onOpenHackathons = onOpenHackathons
                                             )
                                         }
                                     )
@@ -334,14 +359,20 @@ private fun NotificationInboxCard(
     contentColor: Color,
     accentColor: Color,
     isRespondingCollabInvite: Boolean,
+    isRespondingHackathonApplication: Boolean,
     onAcceptCollabInvite: () -> Unit,
     onDeclineCollabInvite: () -> Unit,
+    onAcceptHackathonApplication: () -> Unit,
+    onDeclineHackathonApplication: () -> Unit,
     onClick: () -> Unit
 ) {
     val notification = feedItem.notification
     val tone = notificationTone(notification.type, accentColor)
     val showCollabInviteActions = notification.isPendingPostCollabInvite()
     val collabStatus = notification.collabStatus()
+    val hackathonApplicationStatus = notification.hackathonApplicationStatus()
+    val showHackathonApplicationActions =
+        notification.isHackathonTeamApplication() && hackathonApplicationStatus == null
     val actionTextMaxLines = if (notification.isIdentityVerificationNotice()) 8 else 2
     Column(
         modifier = Modifier
@@ -398,6 +429,34 @@ private fun NotificationInboxCard(
                 )
 
                 when {
+                    showHackathonApplicationActions -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            InboxActionPill(
+                                label = if (isRespondingHackathonApplication) "Accepting" else "Accept",
+                                active = true,
+                                accentColor = Color(0xFF22C55E),
+                                contentColor = contentColor,
+                                enabled = !isRespondingHackathonApplication,
+                                onClick = onAcceptHackathonApplication
+                            )
+                            InboxActionPill(
+                                label = "Decline",
+                                active = false,
+                                accentColor = accentColor,
+                                contentColor = contentColor,
+                                enabled = !isRespondingHackathonApplication,
+                                onClick = onDeclineHackathonApplication
+                            )
+                        }
+                    }
+                    notification.isHackathonTeamApplication() && hackathonApplicationStatus != null -> {
+                        NotificationMetaPill(
+                            text = if (hackathonApplicationStatus == "accepted") "Accepted" else "Declined",
+                            background = tone.copy(alpha = 0.12f),
+                            borderColor = tone.copy(alpha = 0.2f),
+                            textColor = tone
+                        )
+                    }
                     showCollabInviteActions -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             InboxActionPill(
@@ -779,6 +838,10 @@ private fun notificationGroupKey(notification: Notification): String {
         return "profile_view:all"
     }
 
+    if (notification.isHackathonTeamApplication()) {
+        return "hackathon_application:${notification.hackathonApplicationId() ?: notification.id}"
+    }
+
     val actorKey = notification.actor?.id
         ?: notification.dataValue("viewerId")
         ?: notification.dataValue("userId")
@@ -868,6 +931,10 @@ private fun notificationActionSummary(notifications: List<Notification>): String
     }
     if (notification.dataValue("context") == "post_collab_accepted") {
         return "Accepted your collaboration invite"
+    }
+
+    if (notification.isHackathonTeamApplication()) {
+        return "applied to join your hackathon team"
     }
 
     return when (notificationActionKey(notification.type)) {
@@ -1146,6 +1213,18 @@ private fun resolveNotificationDestination(notification: Notification): Notifica
             badge = "Skill Swap"
         )
 
+        screen == "hackathons" || "hackathon" in normalizedType -> NotificationDestination(
+            kind = NotificationDestinationKind.Hackathons,
+            targetId = notification.hackathonApplicationId(),
+            label = if (notification.isHackathonTeamApplication()) "Review request" else "Open hackathons",
+            hint = if (notification.isHackathonTeamApplication()) {
+                "Accept or decline this team application"
+            } else {
+                "Open your hackathons and teams"
+            },
+            badge = "Hacks"
+        )
+
         !conversationId.isNullOrBlank() || "message" in normalizedType -> NotificationDestination(
             kind = NotificationDestinationKind.Conversation,
             targetId = conversationId,
@@ -1293,7 +1372,8 @@ private fun routeNotification(
     onOpenConversation: (String) -> Unit,
     onOpenNetwork: () -> Unit,
     onOpenGrowthHub: () -> Unit,
-    onOpenSkillSwap: (String?) -> Unit
+    onOpenSkillSwap: (String?) -> Unit,
+    onOpenHackathons: (String?) -> Unit
 ) {
     val destination = resolveNotificationDestination(notification)
 
@@ -1317,11 +1397,27 @@ private fun routeNotification(
         NotificationDestinationKind.Network -> onOpenNetwork()
         NotificationDestinationKind.GrowthHub -> onOpenGrowthHub()
         NotificationDestinationKind.SkillSwap -> onOpenSkillSwap(destination.tab)
+        NotificationDestinationKind.Hackathons -> onOpenHackathons(destination.targetId)
     }
 }
 
 private fun Notification.dataValue(key: String): String? {
     return data?.get(key)?.jsonPrimitive?.contentOrNull
+}
+
+private fun Notification.hackathonApplicationId(): String? {
+    return dataValue("applicationId")?.takeIf { it.isNotBlank() }
+}
+
+private fun Notification.isHackathonTeamApplication(): Boolean {
+    return type.equals("hackathon_team_application", ignoreCase = true) &&
+        !hackathonApplicationId().isNullOrBlank()
+}
+
+private fun Notification.hackathonApplicationStatus(): String? {
+    return dataValue(HACKATHON_APPLICATION_STATUS_KEY)
+        ?.lowercase(Locale.getDefault())
+        ?.takeIf { it == "accepted" || it == "rejected" }
 }
 
 private fun Notification.isPostCollabInvite(): Boolean {

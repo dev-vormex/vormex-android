@@ -187,6 +187,8 @@ data class HackathonBoardUiState(
     val hasMore: Boolean = false,
     val expandedHackathonId: String? = null,
     val formingTeamHackathonId: String? = null,
+    val respondingApplicationIds: Set<String> = emptySet(),
+    val applicationDecisionById: Map<String, String> = emptyMap(),
     val teamsByHackathon: Map<String, List<HackathonTeam>> = emptyMap(),
     val myTeams: List<HackathonTeam> = emptyList(),
     val communities: List<CollegeCommunity> = emptyList()
@@ -385,6 +387,50 @@ class HackathonBoardViewModel(private val context: Context) : ViewModel() {
         }
     }
 
+    fun respondToApplication(applicationId: String, action: String) {
+        val normalizedAction = action.lowercase(Locale.US)
+        if (normalizedAction !in setOf("accept", "reject")) return
+        if (applicationId in _uiState.value.respondingApplicationIds) return
+
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(
+                respondingApplicationIds = _uiState.value.respondingApplicationIds + applicationId,
+                error = null
+            )
+            HackathonsApiService.respondToApplication(
+                context = appContext,
+                applicationId = applicationId,
+                action = normalizedAction
+            ).fold(
+                onSuccess = { response ->
+                    val decision = response.application.status.ifBlank {
+                        if (normalizedAction == "accept") "accepted" else "rejected"
+                    }
+                    Toast.makeText(
+                        appContext,
+                        if (decision == "accepted") "Teammate accepted" else "Request declined",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    _uiState.value = _uiState.value.copy(
+                        respondingApplicationIds =
+                            _uiState.value.respondingApplicationIds - applicationId,
+                        applicationDecisionById =
+                            _uiState.value.applicationDecisionById + (applicationId to decision)
+                    )
+                    loadMyTeams()
+                    loadHackathons()
+                },
+                onFailure = { error ->
+                    _uiState.value = _uiState.value.copy(
+                        respondingApplicationIds =
+                            _uiState.value.respondingApplicationIds - applicationId,
+                        error = error.message ?: "Failed to respond to the team request"
+                    )
+                }
+            )
+        }
+    }
+
     fun toggleSave(hackathon: Hackathon) {
         viewModelScope.launch {
             val request = if (hackathon.isSaved) {
@@ -485,6 +531,7 @@ fun HackathonBoardScreen(
     accentColor: Color,
     onNavigateBack: () -> Unit,
     onOpenGroupChat: (String) -> Unit,
+    initialApplicationId: String? = null,
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -499,6 +546,12 @@ fun HackathonBoardScreen(
 
     LaunchedEffect(Unit) {
         viewModel.loadInitial()
+    }
+
+    LaunchedEffect(initialApplicationId) {
+        if (!initialApplicationId.isNullOrBlank()) {
+            selectedTab = HackathonBoardTab.MY_TEAMS
+        }
     }
 
     if (showCreateDialog) {
@@ -593,6 +646,12 @@ fun HackathonBoardScreen(
                 teams = uiState.myTeams,
                 contentColor = contentColor,
                 accentColor = accentColor,
+                pendingApplicationId = initialApplicationId,
+                applicationDecision = initialApplicationId?.let(uiState.applicationDecisionById::get),
+                isRespondingToApplication = initialApplicationId?.let { applicationId ->
+                    applicationId in uiState.respondingApplicationIds
+                } == true,
+                onRespondToApplication = viewModel::respondToApplication,
                 onOpenGroupChat = onOpenGroupChat
             )
             HackathonBoardTab.COMMUNITIES -> CollegeCommunitiesList(
@@ -1451,6 +1510,10 @@ private fun MyHackathonTeamsList(
     teams: List<HackathonTeam>,
     contentColor: Color,
     accentColor: Color,
+    pendingApplicationId: String?,
+    applicationDecision: String?,
+    isRespondingToApplication: Boolean,
+    onRespondToApplication: (String, String) -> Unit,
     onOpenGroupChat: (String) -> Unit
 ) {
     LazyColumn(
@@ -1458,6 +1521,17 @@ private fun MyHackathonTeamsList(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 12.dp)
     ) {
+        if (!pendingApplicationId.isNullOrBlank()) {
+            item(key = "application_review_$pendingApplicationId") {
+                HackathonApplicationReviewCard(
+                    decision = applicationDecision,
+                    isResponding = isRespondingToApplication,
+                    onAccept = { onRespondToApplication(pendingApplicationId, "accept") },
+                    onDecline = { onRespondToApplication(pendingApplicationId, "reject") }
+                )
+            }
+        }
+
         if (teams.isEmpty()) {
             item {
                 EmptyStateCard(
@@ -1500,6 +1574,59 @@ private fun MyHackathonTeamsList(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HackathonApplicationReviewCard(
+    decision: String?,
+    isResponding: Boolean,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit
+) {
+    val normalizedDecision = decision?.lowercase(Locale.US)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .retroHackPanel(RetroHackYellow)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        RetroHackPill("JOIN REQUEST", Color.White)
+        BasicText(
+            "REVIEW TEAM APPLICATION",
+            style = TextStyle(RetroHackInk, 16.sp, FontWeight.Black, letterSpacing = 0.6.sp)
+        )
+        BasicText(
+            "Someone asked to join your hackathon team. Accepting adds them to the team and its group chat.",
+            style = TextStyle(RetroHackInk.copy(alpha = 0.72f), 11.sp, FontWeight.Bold, lineHeight = 16.sp)
+        )
+
+        if (normalizedDecision == null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RetroHackButton(
+                    label = if (isResponding) "WORKING..." else "ACCEPT",
+                    background = RetroHackGreen,
+                    content = RetroHackInk,
+                    modifier = Modifier.weight(1f),
+                    enabled = !isResponding,
+                    onClick = onAccept
+                )
+                RetroHackButton(
+                    label = "DECLINE",
+                    background = Color.White,
+                    content = RetroHackInk,
+                    modifier = Modifier.weight(1f),
+                    enabled = !isResponding,
+                    onClick = onDecline
+                )
+            }
+        } else {
+            RetroHackPill(
+                label = if (normalizedDecision == "accepted") "ACCEPTED" else "DECLINED",
+                background = if (normalizedDecision == "accepted") RetroHackGreen else Color.White
+            )
         }
     }
 }
