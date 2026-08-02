@@ -16,6 +16,7 @@ import com.kyant.backdrop.catalog.linkedin.UploadProgress
 import com.kyant.backdrop.catalog.linkedin.UploadStatus
 import com.kyant.backdrop.catalog.linkedin.reels.player.PlayerPool
 import com.kyant.backdrop.catalog.network.ApiClient
+import com.kyant.backdrop.catalog.network.ChatSocketManager
 import com.kyant.backdrop.catalog.network.PostsApiService
 import com.kyant.backdrop.catalog.network.models.RecommendationClientEvent
 import com.kyant.backdrop.catalog.recommendation.RecommendationExposureRules
@@ -187,6 +188,12 @@ class ReelsViewModel(private val context: Context) : ViewModel() {
 
     init {
         restoreCachedFeed()
+        viewModelScope.launch {
+            ChatSocketManager.safetyStateFlow.collect {
+                loadPreviewReels(forceRefresh = true)
+                loadReelsFeed(forceRefresh = true)
+            }
+        }
     }
 
     private fun restoreCachedFeed() {

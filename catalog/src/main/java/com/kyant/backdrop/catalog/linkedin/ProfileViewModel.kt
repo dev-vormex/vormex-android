@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.kyant.backdrop.catalog.data.VormexPerformancePolicy
 import com.kyant.backdrop.catalog.data.SettingsPreferences
 import com.kyant.backdrop.catalog.network.ApiClient
+import com.kyant.backdrop.catalog.network.ChatSocketManager
 import com.kyant.backdrop.catalog.network.PostsApiService
 import com.kyant.backdrop.catalog.network.models.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -199,6 +200,11 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
                 relationships[userId]?.let { relationship ->
                     applyRelationship(relationship, publish = false)
                 }
+            }
+        }
+        viewModelScope.launch {
+            ChatSocketManager.safetyStateFlow.collect {
+                targetUserId?.let { userId -> loadProfile(userId, forceRefresh = true) }
             }
         }
     }
@@ -483,9 +489,14 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
                 }
                 .onFailure { e ->
                     coreTrace.stop("error")
+                    val terminalSafetyFailure =
+                        (e as? ApiClient.ApiRequestException)?.isTerminalSafetyFailure == true
                     _uiState.value = _uiState.value.copy(
+                        profile = if (terminalSafetyFailure) null else _uiState.value.profile,
                         isLoading = false,
-                        error = if (_uiState.value.profile == null) {
+                        error = if (terminalSafetyFailure) {
+                            "This profile is unavailable."
+                        } else if (_uiState.value.profile == null) {
                             e.message ?: "Failed to load profile"
                         } else {
                             null

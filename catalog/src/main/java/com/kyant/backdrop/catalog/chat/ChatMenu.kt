@@ -71,6 +71,7 @@ internal fun GlassChatMenu(
     onChangeWallpaper: () -> Unit,
     onMuteNotifications: () -> Unit,
     onClearChat: () -> Unit,
+    onBlock: () -> Unit,
     onReport: () -> Unit
 ) {
     val appearance = currentVormexAppearance()
@@ -219,6 +220,13 @@ internal fun GlassChatMenu(
                     text = "Delete chat",
                     contentColor = dangerColor,
                     onClick = { closeWithMotion(onClearChat) }
+                )
+                GlassMenuItem(
+                    iconRes = R.drawable.ic_chat_menu_report,
+                    text = "Block user",
+                    subtitle = "Stop private contact",
+                    contentColor = dangerColor,
+                    onClick = { closeWithMotion(onBlock) }
                 )
                 GlassMenuItem(
                     iconRes = R.drawable.ic_chat_menu_report,

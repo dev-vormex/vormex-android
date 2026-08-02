@@ -44,20 +44,22 @@ fun CreatePostCard(
     val firstName = userName.split(" ").firstOrNull() ?: userName
     val appearance = currentVormexAppearance()
     
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .vormexSurface(
                 backdrop = backdrop,
                 tone = VormexSurfaceTone.Card,
-                cornerRadius = 24.dp,
-                blurRadius = 16.dp,
+                cornerRadius = 20.dp,
+                blurRadius = 12.dp,
                 lensRadius = 0.dp,
                 lensDepth = 0.dp
             )
-            .padding(16.dp)
+            .padding(12.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val compactLayout = maxWidth < 360.dp
+
+        Column(verticalArrangement = Arrangement.spacedBy(if (compactLayout) 8.dp else 10.dp)) {
             // Main input row
             Row(
                 modifier = Modifier
@@ -68,7 +70,7 @@ fun CreatePostCard(
                 // User avatar
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(if (compactLayout) 38.dp else 42.dp)
                         .clip(CircleShape)
                         .background(accentColor.copy(alpha = 0.8f)),
                     contentAlignment = Alignment.Center
@@ -88,29 +90,33 @@ fun CreatePostCard(
                             text = userInitials,
                             style = TextStyle(
                                 color = Color.White,
-                                fontSize = 16.sp,
+                                fontSize = if (compactLayout) 13.sp else 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         )
                     }
                 }
                 
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(if (compactLayout) 8.dp else 10.dp))
                 
                 // Placeholder text input
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(appearance.inputColor)
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(
+                            horizontal = if (compactLayout) 10.dp else 12.dp,
+                            vertical = if (compactLayout) 8.dp else 10.dp
+                        )
                 ) {
                     BasicText(
                         text = "What's on your mind, $firstName?",
                         style = TextStyle(
                             color = contentColor.copy(alpha = 0.6f),
-                            fontSize = 14.sp
-                        )
+                            fontSize = if (compactLayout) 12.sp else 13.sp
+                        ),
+                        maxLines = 1
                     )
                 }
             }
@@ -132,18 +138,21 @@ fun CreatePostCard(
                     icon = "📷",
                     label = "Photo",
                     contentColor = contentColor,
+                    compactLayout = compactLayout,
                     onClick = onPhotoClick
                 )
                 QuickActionButton(
                     icon = "🎥",
                     label = "Video",
                     contentColor = contentColor,
+                    compactLayout = compactLayout,
                     onClick = onVideoClick
                 )
                 QuickActionButton(
                     icon = "📝",
                     label = "Article",
                     contentColor = contentColor,
+                    compactLayout = compactLayout,
                     onClick = onArticleClick
                 )
             }
@@ -156,25 +165,29 @@ private fun QuickActionButton(
     icon: String,
     label: String,
     contentColor: Color,
+    compactLayout: Boolean,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(
+                horizontal = if (compactLayout) 7.dp else 9.dp,
+                vertical = if (compactLayout) 5.dp else 6.dp
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         BasicText(
             text = icon,
-            style = TextStyle(fontSize = 18.sp)
+            style = TextStyle(fontSize = if (compactLayout) 15.sp else 16.sp)
         )
-        Spacer(modifier = Modifier.width(6.dp))
+        Spacer(modifier = Modifier.width(if (compactLayout) 4.dp else 5.dp))
         BasicText(
             text = label,
             style = TextStyle(
                 color = contentColor.copy(alpha = 0.7f),
-                fontSize = 12.sp,
+                fontSize = if (compactLayout) 11.sp else 12.sp,
                 fontWeight = FontWeight.Medium
             )
         )

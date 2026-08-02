@@ -127,6 +127,7 @@ import com.kyant.backdrop.catalog.data.SettingsPreferences
 import com.kyant.backdrop.catalog.R
 import com.kyant.backdrop.catalog.components.LiquidSlider
 import com.kyant.backdrop.catalog.network.ApiClient
+import com.kyant.backdrop.catalog.chat.SafetyActionCoordinator
 import com.kyant.backdrop.catalog.network.PostsApiService
 import com.kyant.backdrop.catalog.deeplink.VormexDeepLinks
 import com.kyant.backdrop.catalog.network.models.*
@@ -287,7 +288,7 @@ fun ProfileScreen(
         if (isBlockingProfileUser) return
         scope.launch {
             isBlockingProfileUser = true
-            ApiClient.blockUser(
+            SafetyActionCoordinator.blockUser(
                 context = context,
                 userId = targetUserId,
                 reason = "Blocked from profile"

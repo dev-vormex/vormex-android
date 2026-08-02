@@ -427,6 +427,12 @@ class FeedViewModel(private val context: Context) : ViewModel() {
         }
         refreshSavedAccounts()
         observePostRealtime()
+        viewModelScope.launch {
+            ChatSocketManager.safetyStateFlow.collectLatest {
+                loadFeed(forceRefresh = true)
+                loadStories(forceRefresh = true)
+            }
+        }
         checkLoginStatus()
     }
 

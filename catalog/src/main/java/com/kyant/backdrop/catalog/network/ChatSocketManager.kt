@@ -101,6 +101,9 @@ object ChatSocketManager {
 
     private val _allChatsClearedFlow = MutableSharedFlow<Unit>(replay = 0, extraBufferCapacity = 2)
     val allChatsClearedFlow = _allChatsClearedFlow.asSharedFlow()
+
+    private val _safetyStateFlow = MutableSharedFlow<SafetyStateEvent>(replay = 0, extraBufferCapacity = 8)
+    val safetyStateFlow = _safetyStateFlow.asSharedFlow()
     
     /** Connection state flow for UI feedback */
     private val _connectionStateFlow = MutableSharedFlow<ConnectionState>(replay = 1, extraBufferCapacity = 1)
@@ -135,6 +138,31 @@ object ChatSocketManager {
         val isOnline: Boolean,
         val lastActiveAt: String?
     )
+
+    data class SafetyStateEvent(
+        val reason: String,
+        val occurredAt: String?,
+        val affectedConversationIds: List<String> = emptyList()
+    )
+
+    fun emitLocalSafetyStateChanged(affectedConversationIds: List<String> = emptyList()) {
+        _safetyStateFlow.tryEmit(
+            SafetyStateEvent(
+                reason = "interaction_policy_changed",
+                occurredAt = null,
+                affectedConversationIds = affectedConversationIds
+            )
+        )
+    }
+
+    class SocketAckException(
+        message: String,
+        val errorCode: String? = null,
+        val retryable: Boolean = true
+    ) : Exception(message) {
+        val isTerminalSafetyFailure: Boolean
+            get() = errorCode == "user_blocked" || errorCode == "resource_unavailable"
+    }
 
     fun isConnected(): Boolean = socket?.connected() == true && isAuthenticated
     
@@ -288,6 +316,15 @@ object ChatSocketManager {
                 }
                 on("chat:cleared") {
                     handleAllChatsCleared()
+                }
+                on("safety:state_changed") { args ->
+                    val payload = parseSocketObject(args.firstOrNull()) ?: JSONObject()
+                    _safetyStateFlow.tryEmit(
+                        SafetyStateEvent(
+                            reason = payload.optString("reason", "interaction_policy_changed"),
+                            occurredAt = payload.optString("occurredAt").takeIf { it.isNotBlank() }
+                        )
+                    )
                 }
                 
                 if (BuildConfig.DEBUG) {
@@ -774,7 +811,13 @@ object ChatSocketManager {
                         val result = if (ack?.optBoolean("ok") == true && message != null) {
                             Result.success(message.toString())
                         } else {
-                            Result.failure(Exception(ack?.optString("error")?.takeIf { it.isNotBlank() } ?: "Failed to send message"))
+                            Result.failure(
+                                SocketAckException(
+                                    message = ack?.optString("error")?.takeIf { it.isNotBlank() } ?: "Failed to send message",
+                                    errorCode = ack?.optString("code")?.takeIf { it.isNotBlank() },
+                                    retryable = if (ack?.has("retryable") == true) ack.optBoolean("retryable") else true
+                                )
+                            )
                         }
 
                         continuation.resume(result)

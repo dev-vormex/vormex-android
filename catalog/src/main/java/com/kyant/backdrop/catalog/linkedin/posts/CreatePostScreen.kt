@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -1031,6 +1032,10 @@ fun CreatePostScreen(
         wasCreatingPost = isCreating
     }
     
+    val configuration = LocalConfiguration.current
+    val compactComposer = configuration.screenWidthDp < 360 || configuration.screenHeightDp < 720
+    val composerHorizontalPadding = if (compactComposer) 12.dp else 16.dp
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1041,8 +1046,8 @@ fun CreatePostScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding()
-                .padding(top = 24.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(top = if (compactComposer) 10.dp else 16.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compactComposer) 8.dp else 10.dp)
         ) {
             CreatePostHeader(
                 selectedType = selectedPostType,
@@ -1063,8 +1068,8 @@ fun CreatePostScreen(
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = composerHorizontalPadding),
+                verticalArrangement = Arrangement.spacedBy(if (compactComposer) 10.dp else 12.dp)
             ) {
                 UserInfoRow(
                     userName = composerUserName,
@@ -1592,17 +1597,18 @@ private fun CreatePostHeader(
 ) {
     val canInteract = !isCreating
     val appearance = currentVormexAppearance()
+    val compactLayout = LocalConfiguration.current.screenWidthDp < 360
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = if (compactLayout) 12.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Spacer(modifier = Modifier.weight(1f))
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compactLayout) 7.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             val draftActionLabel = if (hasSavedDraft && !canSaveDraft) "DRAFT SAVED" else "SAVE DRAFT"
@@ -1799,22 +1805,22 @@ private fun CreatePostToolDock(
     onVoice: () -> Unit
 ) {
     val appearance = currentVormexAppearance()
+    val compactLayout = LocalConfiguration.current.screenWidthDp < 360
 
     Row(
         modifier = Modifier
-            .padding(horizontal = 12.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(appearance.navigationColor)
-            .border(1.dp, appearance.navigationBorderColor, RoundedCornerShape(16.dp))
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .border(1.dp, appearance.navigationBorderColor, RoundedCornerShape(14.dp))
+            .padding(horizontal = if (compactLayout) 7.dp else 9.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
             modifier = Modifier
                 .weight(1f)
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compactLayout) 5.dp else 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             CreatePostDockButton(
@@ -1897,13 +1903,13 @@ private fun CreatePostToolDock(
             )
         }
 
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(if (compactLayout) 6.dp else 8.dp))
 
         BasicText(
             text = "$textLength / 800",
             style = TextStyle(
                 color = appearance.mutedContentColor,
-                fontSize = 11.sp,
+                fontSize = if (compactLayout) 10.sp else 11.sp,
                 fontWeight = FontWeight.Bold
             )
         )
@@ -1920,11 +1926,12 @@ private fun CreatePostDockButton(
     onClick: () -> Unit
 ) {
     val appearance = currentVormexAppearance()
-    val shape = RoundedCornerShape(12.dp)
+    val compactLayout = LocalConfiguration.current.screenWidthDp < 360
+    val shape = RoundedCornerShape(11.dp)
 
     Box(
         modifier = Modifier
-            .size(38.dp)
+            .size(if (compactLayout) 34.dp else 36.dp)
             .clip(shape)
             .background(if (selected) accentColor.copy(alpha = 0.16f) else appearance.controlColor)
             .border(
@@ -1939,7 +1946,7 @@ private fun CreatePostDockButton(
             imageVector = icon,
             contentDescription = label,
             tint = if (selected) accentColor else contentColor.copy(alpha = 0.72f),
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(if (compactLayout) 16.dp else 17.dp)
         )
     }
 }
@@ -1988,20 +1995,21 @@ private fun CreatePostSection(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val appearance = currentVormexAppearance()
-    val shape = RoundedCornerShape(18.dp)
+    val compactLayout = LocalConfiguration.current.screenWidthDp < 360
+    val shape = RoundedCornerShape(16.dp)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(
                 horizontal = if (horizontalPadding) 0.dp else 0.dp,
-                vertical = 2.dp
+                vertical = 1.dp
             )
             .clip(shape)
             .background(appearance.cardColor)
             .border(1.dp, appearance.cardBorderColor, shape)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(if (compactLayout) 11.dp else 13.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compactLayout) 10.dp else 12.dp)
     ) {
         content()
     }
@@ -2333,6 +2341,7 @@ private fun UserInfoRow(
 ) {
     val context = LocalContext.current
     val appearance = currentVormexAppearance()
+    val compactLayout = LocalConfiguration.current.screenWidthDp < 360
     val normalizedVisibility = normalizePostVisibility(visibility)
     val selectedVisibility = visibilityOptions.firstOrNull { it.value == normalizedVisibility } ?: visibilityOptions.first()
     val displayName = userName.takeIf { it.isNotBlank() } ?: "User"
@@ -2361,7 +2370,7 @@ private fun UserInfoRow(
     ) {
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(if (compactLayout) 40.dp else 44.dp)
                 .clip(CircleShape)
                 .background(appearance.controlColor)
                 .border(1.dp, appearance.controlBorderColor, CircleShape)
@@ -2396,15 +2405,15 @@ private fun UserInfoRow(
             }
         }
 
-        Spacer(modifier = Modifier.width(12.dp))
+        Spacer(modifier = Modifier.width(if (compactLayout) 9.dp else 11.dp))
 
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(7.dp)
+            verticalArrangement = Arrangement.spacedBy(if (compactLayout) 4.dp else 6.dp)
         ) {
             BasicText(
                 text = displayName,
-                style = TextStyle(contentColor, 15.sp, FontWeight.Bold),
+                style = TextStyle(contentColor, if (compactLayout) 14.sp else 15.sp, FontWeight.Bold),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -2412,7 +2421,7 @@ private fun UserInfoRow(
             usernameLabel?.let { username ->
                 BasicText(
                     text = username,
-                    style = TextStyle(contentColor.copy(alpha = 0.58f), 12.sp, FontWeight.Medium),
+                    style = TextStyle(contentColor.copy(alpha = 0.58f), if (compactLayout) 11.sp else 12.sp, FontWeight.Medium),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -2425,7 +2434,10 @@ private fun UserInfoRow(
                         .background(appearance.controlColor)
                         .border(1.dp, appearance.controlBorderColor, RoundedCornerShape(999.dp))
                         .clickable { onVisibilityDropdownToggle(!showVisibilityDropdown) }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                        .padding(
+                            horizontal = if (compactLayout) 8.dp else 9.dp,
+                            vertical = if (compactLayout) 4.dp else 5.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -2947,6 +2959,13 @@ private fun ContentTextArea(
 ) {
     val appearance = currentVormexAppearance()
     val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val compactLayout = configuration.screenWidthDp < 360 || configuration.screenHeightDp < 720
+    val editorHeight = when {
+        configuration.screenHeightDp < 640 -> 210.dp
+        configuration.screenHeightDp < 760 -> 250.dp
+        else -> 300.dp
+    }
     val richTextVisualTransformation = remember(contentColor) {
         PostRichTextVisualTransformation(contentColor)
     }
@@ -2971,25 +2990,25 @@ private fun ContentTextArea(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 430.dp)
-                .padding(top = 4.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .heightIn(min = editorHeight)
+                .padding(top = 2.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compactLayout) 6.dp else 8.dp)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 390.dp)
+                    .heightIn(min = editorHeight - 48.dp)
             ) {
                 BasicTextField(
                     value = textFieldValue,
                     onValueChange = onTextFieldValueChange,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 390.dp),
+                        .heightIn(min = editorHeight - 48.dp),
                     textStyle = TextStyle(
                         color = contentColor,
-                        fontSize = 17.sp,
-                        lineHeight = 25.sp,
+                        fontSize = if (compactLayout) 15.sp else 16.sp,
+                        lineHeight = if (compactLayout) 22.sp else 24.sp,
                         fontFamily = FontFamily.Serif
                     ),
                     visualTransformation = richTextVisualTransformation,
@@ -2998,13 +3017,13 @@ private fun ContentTextArea(
                     decorationBox = { innerTextField ->
                         Box {
                             if (textFieldValue.text.isEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(if (compactLayout) 8.dp else 10.dp)) {
                                     BasicText(
                                         text = placeholder,
                                         style = TextStyle(
                                             color = contentColor.copy(alpha = 0.78f),
-                                            fontSize = 17.sp,
-                                            lineHeight = 25.sp,
+                                            fontSize = if (compactLayout) 15.sp else 16.sp,
+                                            lineHeight = if (compactLayout) 22.sp else 24.sp,
                                             fontFamily = FontFamily.Serif,
                                             fontWeight = FontWeight.Medium
                                         )
@@ -3013,8 +3032,8 @@ private fun ContentTextArea(
                                         text = "Share something thoughtful...",
                                         style = TextStyle(
                                             color = appearance.mutedContentColor,
-                                            fontSize = 13.sp,
-                                            lineHeight = 20.sp,
+                                            fontSize = if (compactLayout) 12.sp else 13.sp,
+                                            lineHeight = if (compactLayout) 18.sp else 20.sp,
                                             fontFamily = FontFamily.Serif
                                         )
                                     )
@@ -3048,7 +3067,7 @@ private fun ContentTextArea(
                 Box {
                     Box(
                         modifier = Modifier
-                            .size(72.dp)
+                            .size(if (compactLayout) 42.dp else 46.dp)
                             .clip(CircleShape)
                             .clickable(enabled = !aiBusy) {
                                 onAiMenuExpandedChange(true)
@@ -3057,7 +3076,7 @@ private fun ContentTextArea(
                     ) {
                         if (aiBusy) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(28.dp),
+                                modifier = Modifier.size(if (compactLayout) 18.dp else 20.dp),
                                 color = accentColor,
                                 strokeWidth = 2.dp
                             )

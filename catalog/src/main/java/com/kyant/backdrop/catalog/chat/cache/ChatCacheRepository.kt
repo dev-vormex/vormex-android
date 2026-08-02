@@ -162,15 +162,18 @@ class ChatCacheRepository(
         cacheOwnerId: String,
         response: ChatSyncResponse
     ) = withContext(Dispatchers.IO) {
+        removeUnavailableConversations(cacheOwnerId, response.unavailableConversationIds)
+        val unavailableIds = response.unavailableConversationIds.toSet()
         val existingConversations = dao.getConversations(cacheOwnerId).associateBy { it.conversationId }
-        val conversationEntities = response.conversations.map { conversation ->
+        val conversationEntities = response.conversations.filterNot { it.id in unavailableIds }.map { conversation ->
             conversationToEntity(
                 cacheOwnerId = cacheOwnerId,
                 conversation = conversation,
                 existing = existingConversations[conversation.id]
             )
         }
-        val changedMessages = response.messages + response.statusChanges
+        val changedMessages = (response.messages + response.statusChanges)
+            .filterNot { it.conversationId in unavailableIds }
         val privateFilesToDelete = mutableListOf<String>()
         database.withTransaction {
             if (conversationEntities.isNotEmpty()) {
@@ -207,6 +210,7 @@ class ChatCacheRepository(
     ): Result<ConversationsResponse> = withContext(Dispatchers.IO) {
         ApiClient.getConversations(appContext, limit, cursor)
             .onSuccess { response ->
+                removeUnavailableConversations(cacheOwnerId, response.unavailableConversationIds)
                 cacheConversations(
                     cacheOwnerId = cacheOwnerId,
                     conversations = response.conversations,
@@ -482,11 +486,24 @@ class ChatCacheRepository(
         cacheOwnerId: String,
         conversationId: String
     ) {
+        removeUnavailableConversations(cacheOwnerId, listOf(conversationId))
+    }
+
+    suspend fun removeUnavailableConversations(
+        cacheOwnerId: String,
+        conversationIds: List<String>
+    ) {
+        if (conversationIds.isEmpty()) return
         withContext(Dispatchers.IO) {
+            val outboxEntries = dao.getOutboxEntriesForConversations(cacheOwnerId, conversationIds)
             database.withTransaction {
-                dao.deleteMessagesForConversation(cacheOwnerId, conversationId)
-                dao.deleteConversation(cacheOwnerId, conversationId)
+                conversationIds.forEach { conversationId ->
+                    dao.deleteMessagesForConversation(cacheOwnerId, conversationId)
+                    dao.deleteConversation(cacheOwnerId, conversationId)
+                }
+                dao.deleteOutboxEntriesForConversations(cacheOwnerId, conversationIds)
             }
+            outboxEntries.mapNotNull { it.localFileUri }.forEach(::deletePrivateOutboxFile)
         }
     }
 

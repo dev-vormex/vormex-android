@@ -18,6 +18,10 @@ import java.util.concurrent.TimeUnit
 
 private const val CHAT_OUTBOX_WORK_NAME = "direct-chat-outbox"
 
+private fun Throwable.isTerminalChatSafetyFailure(): Boolean =
+    (this as? ApiClient.ApiRequestException)?.isTerminalSafetyFailure == true ||
+        (this as? ChatSocketManager.SocketAckException)?.isTerminalSafetyFailure == true
+
 class ChatOutboxWorker(
     appContext: Context,
     params: WorkerParameters
@@ -91,12 +95,16 @@ class ChatOutboxWorker(
                                 source = "chat-outbox-worker"
                             )
                         },
-                        onFailure = {
-                            val failed = uploadedEntry.copy(
-                                status = "failed",
-                                nextAttemptAtEpochMillis = System.currentTimeMillis()
-                            )
-                            repository.upsertOutboxEntry(failed)
+                        onFailure = { error ->
+                            if (error.isTerminalChatSafetyFailure()) {
+                                repository.deleteOutboxEntry(ownerId, uploadedEntry.clientMessageId)
+                            } else {
+                                val failed = uploadedEntry.copy(
+                                    status = "failed",
+                                    nextAttemptAtEpochMillis = System.currentTimeMillis()
+                                )
+                                repository.upsertOutboxEntry(failed)
+                            }
                         }
                     )
                 },

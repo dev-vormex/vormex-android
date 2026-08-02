@@ -52,6 +52,10 @@ private const val UNREAD_COUNT_DEBOUNCE_MS = 1_000L
 private const val REFRESH_CONVERSATIONS_MIN_INTERVAL_MS = 2_000L
 private const val LIST_TYPING_TIMEOUT_MS = 4_000L
 
+private fun Throwable.isTerminalChatSafetyFailure(): Boolean =
+    (this as? ApiClient.ApiRequestException)?.isTerminalSafetyFailure == true ||
+        (this as? ChatSocketManager.SocketAckException)?.isTerminalSafetyFailure == true
+
 enum class ChatThreadReadyState {
     CACHED_READY,
     LOADING_WITHOUT_CACHE,
@@ -153,6 +157,42 @@ class ChatViewModel(private val context: Context) : ViewModel() {
         collectSocketEvents()
         collectConnectionState()
         collectDeltaSyncUpdates()
+        collectSafetyStateChanges()
+    }
+
+    private fun collectSafetyStateChanges() {
+        viewModelScope.launch {
+            ChatSocketManager.safetyStateFlow.collect { event ->
+                val ownerId = ensureCurrentUserId() ?: return@collect
+                removeUnavailableConversations(event.affectedConversationIds)
+                loadConversationsInternal(ownerId, forceRefresh = true)
+                ChatDeltaSyncManager.sync(context)
+            }
+        }
+    }
+
+    private suspend fun removeUnavailableConversations(conversationIds: List<String>) {
+        val unavailableIds = conversationIds.filter { it.isNotBlank() }.toSet()
+        if (unavailableIds.isEmpty()) return
+        val ownerId = ensureCurrentUserId() ?: return
+        chatCacheRepository.removeUnavailableConversations(ownerId, unavailableIds.toList())
+        val selectedId = _uiState.value.selectedConversation?.id
+        if (selectedId in unavailableIds) {
+            ChatSocketManager.leaveChat(selectedId!!)
+            ChatSocketManager.activeConversationId = null
+        }
+        _uiState.update { state ->
+            val selectedUnavailable = state.selectedConversation?.id in unavailableIds
+            state.copy(
+                conversations = state.conversations.filterNot { it.id in unavailableIds },
+                selectedConversation = if (selectedUnavailable) null else state.selectedConversation,
+                messages = if (selectedUnavailable) emptyList() else state.messages,
+                typingConversationIds = state.typingConversationIds - unavailableIds,
+                typingUserId = if (selectedUnavailable) null else state.typingUserId,
+                isSending = if (selectedUnavailable) false else state.isSending,
+                error = if (selectedUnavailable) "This conversation is unavailable." else state.error
+            )
+        }
     }
 
     fun onSessionChanged(currentUserId: String?) {
@@ -192,7 +232,10 @@ class ChatViewModel(private val context: Context) : ViewModel() {
     private fun collectDeltaSyncUpdates() {
         viewModelScope.launch {
             ChatDeltaSyncManager.updates.collect { response ->
-                val changedMessages = response.messages + response.statusChanges
+                removeUnavailableConversations(response.unavailableConversationIds)
+                val unavailableIds = response.unavailableConversationIds.toSet()
+                val changedMessages = (response.messages + response.statusChanges)
+                    .filterNot { it.conversationId in unavailableIds }
                 _uiState.update { state ->
                     val selectedConversationId = state.selectedConversation?.id
                     val selectedChanges = changedMessages.filter {
@@ -202,7 +245,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                         replaceMatchingPendingMessage(upsertMessage(messages, message), message)
                     }
                     val mergedConversations = mergeRefreshedConversationsWithLocalState(
-                        currentConversations = state.conversations,
+                        currentConversations = state.conversations.filterNot { it.id in unavailableIds },
                         refreshedConversations = response.conversations
                     )
                     val refreshedSelectedConversation = state.selectedConversation?.let { selected ->
@@ -1213,13 +1256,17 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                 clientMessageId = entry.clientMessageId,
                 message = message
             )
-        }.onFailure {
-            chatCacheRepository.upsertOutboxEntry(
-                entry.copy(
-                    status = "failed",
-                    nextAttemptAtEpochMillis = System.currentTimeMillis()
+        }.onFailure { error ->
+            if (error.isTerminalChatSafetyFailure()) {
+                chatCacheRepository.deleteOutboxEntry(entry.cacheOwnerId, entry.clientMessageId)
+            } else {
+                chatCacheRepository.upsertOutboxEntry(
+                    entry.copy(
+                        status = "failed",
+                        nextAttemptAtEpochMillis = System.currentTimeMillis()
+                    )
                 )
-            )
+            }
         }
         return sendResult
     }
@@ -1375,6 +1422,10 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                     }
                 }
                 .onFailure { error ->
+                    if (error.isTerminalChatSafetyFailure()) {
+                        removeUnavailableConversations(listOf(conversation.id))
+                        return@onFailure
+                    }
                     _uiState.update { state ->
                         state.copy(
                             messages = state.messages.map { message ->
@@ -1469,6 +1520,10 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                     }
                 }
                 .onFailure { error ->
+                    if (error.isTerminalChatSafetyFailure()) {
+                        removeUnavailableConversations(listOf(conversation.id))
+                        return@onFailure
+                    }
                     _uiState.update { state ->
                         state.copy(
                             messages = state.messages.map { current ->
@@ -2073,6 +2128,8 @@ class ChatViewModel(private val context: Context) : ViewModel() {
             _uiState.update { it.copy(isLoadingConversations = !hasVisibleConversations, error = null) }
             chatCacheRepository.refreshConversations(cacheOwnerId = cacheOwnerId)
                 .onSuccess { response ->
+                    removeUnavailableConversations(response.unavailableConversationIds)
+                    val unavailableIds = response.unavailableConversationIds.toSet()
                     hasLoadedConversations = true
                     conversationsLastLoadedAt = System.currentTimeMillis()
                     _uiState.update { state ->
@@ -2081,7 +2138,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                         }
                         state.copy(
                             conversations = mergeRefreshedConversationsWithLocalState(
-                                currentConversations = state.conversations,
+                                currentConversations = state.conversations.filterNot { it.id in unavailableIds },
                                 refreshedConversations = response.conversations
                             ),
                             selectedConversation = refreshedSelectedConversation,
@@ -2126,6 +2183,8 @@ class ChatViewModel(private val context: Context) : ViewModel() {
             val currentUserId = ensureCurrentUserId() ?: return@launch
             chatCacheRepository.refreshConversations(cacheOwnerId = currentUserId)
                 .onSuccess { response ->
+                    removeUnavailableConversations(response.unavailableConversationIds)
+                    val unavailableIds = response.unavailableConversationIds.toSet()
                     hasLoadedConversations = true
                     conversationsLastLoadedAt = System.currentTimeMillis()
                     lastRefreshConversationsAt = System.currentTimeMillis()
@@ -2135,7 +2194,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                         }
                         state.copy(
                             conversations = mergeRefreshedConversationsWithLocalState(
-                                currentConversations = state.conversations,
+                                currentConversations = state.conversations.filterNot { it.id in unavailableIds },
                                 refreshedConversations = response.conversations
                             ),
                             selectedConversation = refreshedSelectedConversation,
@@ -2167,10 +2226,12 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                 limit = 30,
                 cursor = cursor
             ).onSuccess { response ->
+                removeUnavailableConversations(response.unavailableConversationIds)
+                val unavailableIds = response.unavailableConversationIds.toSet()
                 _uiState.update { current ->
                     current.copy(
                         conversations = mergeRefreshedConversationsWithLocalState(
-                            currentConversations = current.conversations,
+                            currentConversations = current.conversations.filterNot { it.id in unavailableIds },
                             refreshedConversations = response.conversations
                         ),
                         isLoadingMoreConversations = false,

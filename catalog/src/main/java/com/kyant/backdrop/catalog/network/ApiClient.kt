@@ -255,9 +255,24 @@ object ApiClient {
     private var cachedRefreshToken: String? = null
     private val sessionRefreshMutex = Mutex()
 
+    class ApiRequestException(
+        message: String,
+        val statusCode: Int,
+        val errorCode: String? = null,
+        val retryable: Boolean = statusCode == 429 || statusCode >= 500
+    ) : Exception(message) {
+        val isTerminalSafetyFailure: Boolean
+            get() = errorCode == "user_blocked" || errorCode == "resource_unavailable"
+    }
+
     private data class ApiFailure(
-        val message: String
-    )
+        val message: String,
+        val statusCode: Int,
+        val code: String? = null,
+        val retryable: Boolean = statusCode == 429 || statusCode >= 500
+    ) {
+        fun toException() = ApiRequestException(message, statusCode, code, retryable)
+    }
 
     private fun normalizeApiBaseUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim().trimEnd('/')
@@ -597,7 +612,11 @@ object ApiClient {
 
         return ApiFailure(
             message = apiError?.getErrorMessage()
-                ?: responseText.ifBlank { "Request failed (${response.status.value})" }
+                ?: responseText.ifBlank { "Request failed (${response.status.value})" },
+            statusCode = response.status.value,
+            code = apiError?.code,
+            retryable = apiError?.retryable
+                ?: (response.status == HttpStatusCode.TooManyRequests || response.status.value >= 500)
         )
     }
 
@@ -671,10 +690,10 @@ object ApiClient {
                     clearToken(context)
                     return Result.failure(Exception("Session expired. Please log in again."))
                 }
-                return Result.failure(Exception(retryFailure.message))
+                return Result.failure(retryFailure.toException())
             }
 
-            Result.failure(Exception(firstFailure.message))
+            Result.failure(firstFailure.toException())
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -716,10 +735,10 @@ object ApiClient {
                     clearToken(context)
                     return Result.failure(Exception("Session expired. Please log in again."))
                 }
-                return Result.failure(Exception(retryFailure.message))
+                return Result.failure(retryFailure.toException())
             }
 
-            Result.failure(Exception(firstFailure.message))
+            Result.failure(firstFailure.toException())
         } catch (e: Exception) {
             Result.failure(e)
         }

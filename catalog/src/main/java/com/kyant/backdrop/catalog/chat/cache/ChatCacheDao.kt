@@ -144,6 +144,28 @@ interface ChatCacheDao {
     )
     suspend fun deleteOutboxEntry(cacheOwnerId: String, clientMessageId: String)
 
+    @Query(
+        """
+        SELECT * FROM chat_outbox
+        WHERE cacheOwnerId = :cacheOwnerId AND conversationId IN (:conversationIds)
+        """
+    )
+    suspend fun getOutboxEntriesForConversations(
+        cacheOwnerId: String,
+        conversationIds: List<String>
+    ): List<ChatOutboxEntity>
+
+    @Query(
+        """
+        DELETE FROM chat_outbox
+        WHERE cacheOwnerId = :cacheOwnerId AND conversationId IN (:conversationIds)
+        """
+    )
+    suspend fun deleteOutboxEntriesForConversations(
+        cacheOwnerId: String,
+        conversationIds: List<String>
+    )
+
     @Query("DELETE FROM chat_outbox WHERE cacheOwnerId = :cacheOwnerId")
     suspend fun deleteAllOutboxEntries(cacheOwnerId: String)
 }

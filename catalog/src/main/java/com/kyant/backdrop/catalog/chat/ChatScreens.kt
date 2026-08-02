@@ -2219,6 +2219,23 @@ private fun ChatThreadScreen(
                     showClearConfirm = true
                     showChatMenu = false
                 },
+                onBlock = {
+                    showChatMenu = false
+                    reportScope.launch {
+                        peerSafetyState = peerSafetyState.copy(isLoading = true)
+                        SafetyActionCoordinator.blockUser(
+                            context = context,
+                            userId = conv.otherParticipant.id,
+                            reason = "Blocked from chat info"
+                        ).onSuccess {
+                            peerSafetyState = peerSafetyState.copy(isBlocked = true, isLoading = false)
+                            Toast.makeText(context, "User blocked", Toast.LENGTH_SHORT).show()
+                        }.onFailure { error ->
+                            peerSafetyState = peerSafetyState.copy(isLoading = false)
+                            Toast.makeText(context, error.message ?: "Could not block user", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                },
                 onReport = {
                     showReportChatSheet = true
                     showChatMenu = false
@@ -2282,7 +2299,7 @@ private fun ChatThreadScreen(
                 onUnblock = {
                     reportScope.launch {
                         peerSafetyState = peerSafetyState.copy(isLoading = true)
-                        ApiClient.unblockUser(context, conv.otherParticipant.id)
+                        SafetyActionCoordinator.unblockUser(context, conv.otherParticipant.id)
                             .onSuccess {
                                 peerSafetyState = peerSafetyState.copy(
                                     isBlocked = false,

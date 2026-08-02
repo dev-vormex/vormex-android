@@ -239,6 +239,7 @@ data class ApiError(
     val code: String? = null,
     val requestId: String? = null,
     val retryAfterSeconds: Int? = null,
+    val retryable: Boolean? = null,
     val requiresVerification: Boolean = false
 ) {
     fun getErrorMessage(): String {
@@ -2103,6 +2104,7 @@ data class ConversationStatusResponse(
 @Serializable
 data class ConversationsResponse(
     val conversations: List<Conversation>,
+    val unavailableConversationIds: List<String> = emptyList(),
     val hasMore: Boolean = false,
     val nextCursor: String? = null
 )
@@ -2119,6 +2121,7 @@ data class ChatSyncResponse(
     val messages: List<Message> = emptyList(),
     val statusChanges: List<Message> = emptyList(),
     val conversations: List<Conversation> = emptyList(),
+    val unavailableConversationIds: List<String> = emptyList(),
     val cursor: String,
     val hasMore: Boolean = false
 )
@@ -2862,7 +2865,23 @@ data class BlockUserRequest(
 @Serializable
 data class BlockUserResponse(
     val message: String,
-    val block: UserBlock? = null
+    val block: UserBlock? = null,
+    val effects: BlockEffects = BlockEffects()
+)
+
+@Serializable
+data class BlockEffects(
+    val affectedConversationIds: List<String> = emptyList(),
+    val connectionRemoved: Boolean = false,
+    val removedConnectionCount: Int = 0,
+    val removedFollowCount: Int = 0,
+    val removedNotificationCount: Int = 0
+)
+
+@Serializable
+data class UnblockUserResponse(
+    val message: String,
+    val affectedConversationIds: List<String> = emptyList()
 )
 
 @Serializable
