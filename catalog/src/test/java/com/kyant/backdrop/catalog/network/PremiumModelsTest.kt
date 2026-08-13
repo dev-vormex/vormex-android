@@ -14,23 +14,27 @@ class PremiumModelsTest {
         explicitNulls = false
     }
 
-
     @Test
-    fun `premium subscription parses developer override metadata`() {
+    fun `premium subscription parses a paid razorpay plan`() {
         val decoded = json.decodeFromString<PremiumSubscriptionResponse>(
             """
             {
               "isPremium": true,
-              "provider": "developer_override",
-              "developerPremiumOverrideAvailable": true,
-              "developerPremiumOverrideActive": true
+              "plan": "premium",
+              "status": "active",
+              "provider": "razorpay",
+              "amountMinor": 19900,
+              "currency": "INR",
+              "billingCycle": "monthly",
+              "canCancel": true
             }
             """.trimIndent()
         )
 
         assertTrue(decoded.isPremium)
-        assertTrue(decoded.developerPremiumOverrideAvailable)
-        assertTrue(decoded.developerPremiumOverrideActive)
-        assertEquals("developer_override", decoded.provider)
+        assertTrue(decoded.canCancel)
+        assertEquals("razorpay", decoded.provider)
+        assertEquals("premium", decoded.plan)
+        assertEquals("monthly", decoded.billingCycle)
     }
 }

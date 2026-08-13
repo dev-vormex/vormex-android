@@ -30,8 +30,6 @@ data class PremiumSubscriptionResponse(
     val supportLabel: String = "24/7 fast support",
     val creditsUsed: Int = 0,
     val canCancel: Boolean = false,
-    val developerPremiumOverrideAvailable: Boolean = false,
-    val developerPremiumOverrideActive: Boolean = false,
     val planOptions: List<PremiumPlanOption> = emptyList(),
     val creatorPro: CreatorProPlanSummary = CreatorProPlanSummary(),
     val entitlements: PremiumEntitlements = PremiumEntitlements(),
@@ -297,14 +295,4 @@ data class GooglePlayPremiumVerifyRequest(
 data class PremiumVerifyResponse(
     val message: String = "",
     val subscription: PremiumSubscriptionResponse? = null
-)
-
-@Serializable
-data class DeveloperPremiumOverrideRequest(
-    val enabled: Boolean
-)
-
-@Serializable
-data class DeveloperCreatorProOverrideRequest(
-    val enabled: Boolean
 )

@@ -2,6 +2,7 @@ package com.kyant.backdrop.catalog.linkedin.crossedpaths
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,11 +42,12 @@ import com.kyant.backdrop.catalog.network.models.ProximityHistoryItem
 import com.kyant.backdrop.catalog.network.models.ProximityLiveData
 import com.kyant.backdrop.catalog.network.models.ProximityMarker
 import kotlinx.coroutines.delay
-import kotlin.random.Random
 
 private val CrossedPurple = Color(0xFF6D5DFB)
 private val CrossedIndigo = Color(0xFF4338CA)
 private val CrossedMint = Color(0xFF20C997)
+
+private enum class LocationPermissionAction { NORMAL_MODE, START_EVENT, RESUME_EVENT }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,25 +56,54 @@ fun CrossedPathsScreen(onBack: () -> Unit, onOpenProfile: (String) -> Unit = {},
     val state by vm.state.collectAsState()
     var tab by remember { mutableStateOf("live") }
     var mapFailed by remember { mutableStateOf(false) }
-    var pendingStart by remember { mutableStateOf(false) }
+    var pendingPermissionAction by remember { mutableStateOf<LocationPermissionAction?>(null) }
+    var consentAction by remember { mutableStateOf<LocationPermissionAction?>(null) }
     var query by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf("recent") }
     var relationshipFilter by remember { mutableStateOf("all") }
     var mapExpanded by remember { mutableStateOf(false) }
-    var demoProfileId by remember { mutableStateOf<String?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        if (result[Manifest.permission.ACCESS_COARSE_LOCATION] == true || result[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
-            if (pendingStart) vm.start() else vm.loadLocationPreview()
+        val action = pendingPermissionAction
+        val locationGranted = result[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (locationGranted) {
+            when (action) {
+                LocationPermissionAction.NORMAL_MODE -> vm.setNormalModeEnabled(true)
+                LocationPermissionAction.START_EVENT -> vm.start()
+                LocationPermissionAction.RESUME_EVENT -> vm.resume()
+                null -> Unit
+            }
+        } else {
+            vm.locationPermissionDenied()
         }
-        pendingStart = false
+        pendingPermissionAction = null
     }
-    fun startExplicitly() {
+    fun requestLocationPermission(action: LocationPermissionAction) {
         val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (coarse || fine) vm.start() else {
-            pendingStart = true
-            permission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+        val needsNotificationPermission = action != LocationPermissionAction.NORMAL_MODE &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if ((coarse || fine) && !needsNotificationPermission) {
+            when (action) {
+                LocationPermissionAction.NORMAL_MODE -> vm.setNormalModeEnabled(true)
+                LocationPermissionAction.START_EVENT -> vm.start()
+                LocationPermissionAction.RESUME_EVENT -> vm.resume()
+            }
+            return
         }
+        pendingPermissionAction = action
+        val permissions = mutableListOf<String>()
+        if (!coarse && !fine) {
+            permissions += Manifest.permission.ACCESS_COARSE_LOCATION
+            permissions += Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        if (needsNotificationPermission) {
+            permissions += Manifest.permission.POST_NOTIFICATIONS
+        }
+        permission.launch(permissions.toTypedArray())
     }
     val backendFilters = when (relationshipFilter) {
         "connected" -> setOf("connected")
@@ -80,35 +111,32 @@ fun CrossedPathsScreen(onBack: () -> Unit, onOpenProfile: (String) -> Unit = {},
         "new" -> setOf("none")
         else -> emptySet()
     }
-    LaunchedEffect(Unit) {
-        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (coarse || fine) vm.loadLocationPreview()
-        else permission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-    }
     LaunchedEffect(tab, query, sort, relationshipFilter) { vm.refresh(tab, query.trim(), sort, backendFilters) }
-    LaunchedEffect(tab) {
-        delay(Random.nextLong(1_000, 8_000))
-        while (tab == "live") {
-            vm.advanceDemoPreview()
+    LaunchedEffect(tab, state.settings?.publicForegroundPresenceEnabled, state.session?.id) {
+        while (tab == "live" && (state.settings?.publicForegroundPresenceEnabled == true || state.session != null)) {
+            delay(30_000)
             vm.refresh("live")
-            delay(Random.nextLong(13_000, 23_000))
         }
     }
-    val openPerson: (String) -> Unit = { userId ->
-        if (userId.startsWith("demo-")) demoProfileId = userId else onOpenProfile(userId)
-    }
+    val openPerson: (String) -> Unit = onOpenProfile
 
-    demoProfileId?.let { id ->
-        val livePerson = state.live.people.firstOrNull { it.id == id }
-        val historyPerson = state.history.items.firstOrNull { it.user.id == id }?.user
-        DemoProfileScreen(
-            name = livePerson?.name ?: historyPerson?.name ?: "Demo member",
-            headline = livePerson?.headline ?: historyPerson?.headline ?: "Vormex member",
-            college = livePerson?.college ?: historyPerson?.college,
-            onBack = { demoProfileId = null },
+    consentAction?.let { action ->
+        val normalMode = action == LocationPermissionAction.NORMAL_MODE
+        AlertDialog(
+            onDismissRequest = { consentAction = null },
+            icon = { Icon(if (normalMode) Icons.Outlined.Explore else Icons.Outlined.Radar, null) },
+            title = { Text(if (normalMode) "Enable normal mode?" else "Start Event Mode?") },
+            text = {
+                Text(
+                    if (normalMode) "Vormex will use your location only while the app is open to find nearby members who also opted in. Other people see only an approximate position."
+                    else "Vormex will use your location in the background for this event session. A persistent notification will remain visible, and other people see only an approximate position."
+                )
+            },
+            confirmButton = {
+                Button(onClick = { consentAction = null; requestLocationPermission(action) }) { Text("Continue") }
+            },
+            dismissButton = { TextButton(onClick = { consentAction = null }) { Text("Not now") } },
         )
-        return
     }
     if (mapExpanded) {
         FullScreenLiveMap(enrichedMarkers(state.live), onBack = { mapExpanded = false }, onPersonClick = openPerson)
@@ -132,7 +160,10 @@ fun CrossedPathsScreen(onBack: () -> Unit, onOpenProfile: (String) -> Unit = {},
                 return@Column
             }
             if (state.capabilities?.flags?.entry != true) {
-                UnavailableState(onBack)
+                ServiceUnavailableState(
+                    message = state.error ?: "Crossed Paths could not connect to the service.",
+                    onRetry = vm::reconcile,
+                )
                 return@Column
             }
             state.summaries.firstOrNull()?.takeIf { state.capabilities?.flags?.summaryNotifications == true }?.let {
@@ -147,10 +178,12 @@ fun CrossedPathsScreen(onBack: () -> Unit, onOpenProfile: (String) -> Unit = {},
                         onMapFailed = { mapFailed = true },
                         onExpandMap = { mapExpanded = true },
                         onPersonClick = openPerson,
-                        pendingStart = pendingStart,
-                        onStart = ::startExplicitly,
+                        pendingPermission = pendingPermissionAction != null,
+                        onEnableNormalMode = { consentAction = LocationPermissionAction.NORMAL_MODE },
+                        onDisableNormalMode = { vm.setNormalModeEnabled(false) },
+                        onStart = { consentAction = LocationPermissionAction.START_EVENT },
                         onStop = vm::stop,
-                        onResume = vm::resume,
+                        onResume = { requestLocationPermission(LocationPermissionAction.RESUME_EVENT) },
                         onLoadMore = vm::loadMore,
                     )
                 } else {
@@ -210,14 +243,23 @@ private fun CrossedPathsTabs(selected: String, onSelect: (String) -> Unit) {
 
 @Composable
 private fun LiveContent(
-    state: CrossedPathsUiState, mapFailed: Boolean, onMapFailed: () -> Unit, pendingStart: Boolean,
+    state: CrossedPathsUiState, mapFailed: Boolean, onMapFailed: () -> Unit, pendingPermission: Boolean,
     onExpandMap: () -> Unit, onPersonClick: (String) -> Unit,
+    onEnableNormalMode: () -> Unit, onDisableNormalMode: () -> Unit,
     onStart: () -> Unit, onStop: () -> Unit, onResume: () -> Unit, onLoadMore: () -> Unit,
 ) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        if (state.capabilities?.flags?.publicPresence == true) item {
+            NormalModeCard(
+                enabled = state.settings?.publicForegroundPresenceEnabled == true,
+                busy = state.updatingNormalMode || pendingPermission,
+                onEnable = onEnableNormalMode,
+                onDisable = onDisableNormalMode,
+            )
+        }
         if (state.capabilities?.flags?.eventMode == true) item {
-            EventModeCard(state.demoEventActive || (state.session != null && state.eventServiceRunning), !state.demoEventActive && state.session != null && !state.eventServiceRunning,
-                state.loading || pendingStart, state.error, state.actionMessage, onStart, onStop, onResume)
+            EventModeCard(state.session != null && state.eventServiceRunning, state.session != null && !state.eventServiceRunning,
+                state.loading || pendingPermission, state.error, state.actionMessage, onStart, onStop, onResume)
         }
         if (state.capabilities?.flags?.liveMap == true && !mapFailed) item {
             Box(Modifier.fillMaxWidth().height(340.dp).padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(28.dp))) {
@@ -241,9 +283,69 @@ private fun LiveContent(
             }
         }
         if (state.capabilities?.flags?.liveList != true) item { EmptyState(Icons.Outlined.Radar, "Live list paused", "Nearby people are temporarily unavailable.") }
-        else if (state.live.people.isEmpty()) item { EmptyState(Icons.Outlined.Explore, "No one nearby yet", "Start Event Mode and keep moving—new crossings will appear here.") }
+        else if (state.live.people.isEmpty()) item {
+            val modeEnabled = state.settings?.publicForegroundPresenceEnabled == true || state.session != null
+            EmptyState(
+                Icons.Outlined.Explore,
+                "No one nearby yet",
+                if (modeEnabled) "Only opted-in members near you will appear here."
+                else "Enable normal mode or start Event Mode to discover opted-in members nearby.",
+            )
+        }
         else items(state.live.people, key = { it.id }) { LivePersonCard(it) { onPersonClick(it.id) } }
         if (state.live.nextCursor != null) item { LoadMoreButton(state.loadingMore, onLoadMore) }
+    }
+}
+
+@Composable
+private fun NormalModeCard(enabled: Boolean, busy: Boolean, onEnable: () -> Unit, onDisable: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(26.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(Modifier.padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(shape = CircleShape, color = CrossedMint.copy(alpha = .14f)) {
+                    Icon(Icons.Outlined.Explore, null, Modifier.padding(11.dp), tint = CrossedMint)
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Normal mode", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        if (enabled) {
+                            Spacer(Modifier.width(8.dp))
+                            Box(Modifier.size(8.dp).background(CrossedMint, CircleShape))
+                        }
+                    }
+                    Text(
+                        if (enabled) "Discoverable only while Vormex is open"
+                        else "Find opted-in people nearby while using Vormex",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            if (enabled) {
+                OutlinedButton(onClick = onDisable, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text("Turn off normal mode")
+                }
+            } else {
+                Button(
+                    onClick = onEnable,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = CrossedPurple),
+                ) {
+                    if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                    else Icon(Icons.Outlined.LocationOn, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (busy) "Enabling…" else "Enable normal mode")
+                }
+            }
+        }
     }
 }
 
@@ -369,26 +471,6 @@ private fun FullScreenLiveMap(markers: List<com.kyant.backdrop.catalog.network.m
 }
 
 @Composable
-private fun DemoProfileScreen(name: String, headline: String, college: String?, onBack: () -> Unit) {
-    BackHandler(onBack = onBack)
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(CrossedPurple.copy(alpha = .22f), MaterialTheme.colorScheme.background))).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilledIconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
-            Spacer(Modifier.width(12.dp)); Text("Profile", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        }
-        Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Surface(Modifier.size(104.dp), shape = CircleShape, color = CrossedPurple.copy(alpha = .14f)) { Box(contentAlignment = Alignment.Center) { Text(name.firstOrNull()?.uppercase() ?: "?", style = MaterialTheme.typography.displaySmall, color = CrossedPurple, fontWeight = FontWeight.Bold) } }
-            Spacer(Modifier.height(18.dp)); Text(name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(5.dp)); Text(headline, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            college?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            Spacer(Modifier.height(14.dp)); Surface(shape = RoundedCornerShape(50), color = CrossedMint.copy(alpha = .14f)) { Text("Demo profile", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), color = CrossedMint, fontWeight = FontWeight.SemiBold) }
-            Spacer(Modifier.height(28.dp))
-            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) { Column(Modifier.padding(20.dp)) { Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); Spacer(Modifier.height(8.dp)); Text("This sample profile demonstrates navigation from Crossed Paths. Real members open their complete Vormex profile with connections, experience, skills, and posts.", color = MaterialTheme.colorScheme.onSurfaceVariant) } }
-        }
-    }
-}
-
-@Composable
 private fun HistoryPersonCard(item: ProximityHistoryItem, vm: CrossedPathsViewModel, onClick: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clickable(onClick = onClick), shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
@@ -436,7 +518,24 @@ private fun HistoryPersonCard(item: ProximityHistoryItem, vm: CrossedPathsViewMo
 
 @Composable private fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, description: String) { Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 42.dp), horizontalAlignment = Alignment.CenterHorizontally) { Surface(shape = CircleShape, color = CrossedPurple.copy(alpha = .1f)) { Icon(icon, null, Modifier.padding(18.dp).size(30.dp), tint = CrossedPurple) }; Spacer(Modifier.height(14.dp)); Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); Spacer(Modifier.height(5.dp)); Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
 
-@Composable private fun UnavailableState(onBack: () -> Unit) { Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Surface(shape = CircleShape, color = CrossedPurple.copy(alpha = .1f)) { Icon(Icons.Outlined.LockClock, null, Modifier.padding(22.dp).size(36.dp), tint = CrossedPurple) }; Spacer(Modifier.height(18.dp)); Text("Crossed Paths isn't available yet", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Spacer(Modifier.height(8.dp)); Text("We're rolling this experience out gradually. Check back soon.", color = MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.height(22.dp)); Button(onBack, colors = ButtonDefaults.buttonColors(containerColor = CrossedPurple)) { Text("Go back") } } }
+@Composable
+private fun ServiceUnavailableState(message: String, onRetry: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Surface(shape = CircleShape, color = CrossedPurple.copy(alpha = .1f)) {
+            Icon(Icons.Outlined.CloudOff, null, Modifier.padding(22.dp).size(36.dp), tint = CrossedPurple)
+        }
+        Spacer(Modifier.height(18.dp))
+        Text("Unable to load Crossed Paths", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(22.dp))
+        Button(onClick = onRetry, colors = ButtonDefaults.buttonColors(containerColor = CrossedPurple)) { Text("Try again") }
+    }
+}
 
 @Composable private fun LoadMoreButton(loading: Boolean, onClick: () -> Unit) { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { OutlinedButton(onClick, enabled = !loading) { if (loading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text("Load more") } } }
 

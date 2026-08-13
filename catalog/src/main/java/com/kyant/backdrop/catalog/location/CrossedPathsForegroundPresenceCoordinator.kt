@@ -1,6 +1,7 @@
 package com.kyant.backdrop.catalog.location
 
 import android.content.Context
+import com.kyant.backdrop.catalog.data.CrossedPathsSessionStore
 import com.kyant.backdrop.catalog.network.ApiClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -17,11 +18,19 @@ class CrossedPathsForegroundPresenceCoordinator(private val context: Context, pr
     private var pending: ProximityHeartbeatRequest? = null
     private val foregroundSessionId = UUID.randomUUID().toString()
     fun onForeground() { if (job?.isActive == true) return; job = scope.launch {
+        // Event Mode owns the same live-presence slot while it is active.
+        if (hasActiveEventSession()) return@launch
         // Public presence remains opt-in. The capability/settings check prevents accidental publication.
         val capabilities = ApiClient.getProximityCapabilities(context).getOrNull()
-        if (capabilities?.flags?.publicPresence != true) return@launch
+        if (capabilities?.flags?.publicPresence != true) {
+            ApiClient.clearProximityPresence(context)
+            return@launch
+        }
         val settings = ApiClient.getProximitySettings(context).getOrNull()
-        if (settings?.crossedPathsDiscoverable != true || !settings.publicForegroundPresenceEnabled) return@launch
+        if (settings?.crossedPathsDiscoverable != true || !settings.publicForegroundPresenceEnabled) {
+            ApiClient.clearProximityPresence(context)
+            return@launch
+        }
         while (isActive) {
             pending?.let { request ->
                 val capturedAt = runCatching { Instant.parse(request.capturedAt).toEpochMilli() }.getOrDefault(0)
@@ -42,10 +51,25 @@ class CrossedPathsForegroundPresenceCoordinator(private val context: Context, pr
             delay(120_000)
         }
     } }
+    fun refresh() {
+        job?.cancel()
+        job = null
+        pending = null
+        onForeground()
+    }
     fun onBackground() {
         job?.cancel()
         job = null
         pending = null
-        scope.launch { ApiClient.clearProximityPresence(context) }
+        scope.launch {
+            if (!hasActiveEventSession()) ApiClient.clearProximityPresence(context)
+        }
+    }
+
+    private suspend fun hasActiveEventSession(): Boolean {
+        val eventSession = CrossedPathsSessionStore.read(context) ?: return false
+        return !eventSession.stopPending && runCatching {
+            Instant.parse(eventSession.expiresAt).toEpochMilli() > System.currentTimeMillis()
+        }.getOrDefault(false)
     }
 }

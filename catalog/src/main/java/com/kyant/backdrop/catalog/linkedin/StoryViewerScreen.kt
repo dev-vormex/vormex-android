@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.net.Uri
+import android.view.LayoutInflater
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -59,14 +60,15 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import com.kyant.backdrop.catalog.R
 import com.kyant.backdrop.catalog.network.models.Story
 import com.kyant.backdrop.catalog.network.models.StoryGroup
 import kotlinx.coroutines.launch
@@ -296,6 +298,9 @@ private fun StoryGroupViewer(
     
     // Video duration tracking
     var videoDurationMs by remember { mutableLongStateOf(5000L) }
+    var isVideoReady by remember(currentStory?.id) {
+        mutableStateOf(currentStory?.mediaType != "VIDEO")
+    }
     
     // Text stories should stay a little longer than image stories.
     val storyDurationMs = when (currentStory?.mediaType) {
@@ -335,8 +340,8 @@ private fun StoryGroupViewer(
     }
     
     // Story progress animation
-    LaunchedEffect(currentStory?.id, isCurrentGroup, isPaused, storyDurationMs, isReplyExpanded) {
-        if (isCurrentGroup && currentStory != null && !isPaused && !isReplyExpanded) {
+    LaunchedEffect(currentStory?.id, isCurrentGroup, isPaused, storyDurationMs, isReplyExpanded, isVideoReady) {
+        if (isCurrentGroup && currentStory != null && !isPaused && !isReplyExpanded && isVideoReady) {
             // Continue from current progress
             val remainingDuration = ((1f - progress.value) * storyDurationMs).toLong()
             if (remainingDuration > 0 && progress.value < 1f) {
@@ -460,12 +465,13 @@ private fun StoryGroupViewer(
         currentStory?.let { story ->
             StoryContent(
                 story = story,
-                isPaused = isPaused || isReplyExpanded,
+                isPaused = isPaused || isReplyExpanded || !isCurrentGroup,
                 onVideoDurationDetected = { durationMs ->
                     if (durationMs > 0) {
                         videoDurationMs = durationMs.coerceAtMost(60000L)
                     }
                 },
+                onVideoReadyChanged = { isReady -> isVideoReady = isReady },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -1155,6 +1161,7 @@ private fun StoryContent(
     story: Story,
     isPaused: Boolean,
     onVideoDurationDetected: (Long) -> Unit,
+    onVideoReadyChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     when (story.mediaType) {
@@ -1176,6 +1183,7 @@ private fun StoryContent(
                 videoUrl = story.mediaUrl ?: "",
                 isPaused = isPaused,
                 onDurationDetected = onVideoDurationDetected,
+                onReadyChanged = onVideoReadyChanged,
                 modifier = modifier
             )
         }
@@ -1236,32 +1244,60 @@ private fun Context.findActivity(): Activity? {
 }
 
 @Composable
-private fun StoryVideoPlayer(
+internal fun StoryVideoPlayer(
     videoUrl: String,
     isPaused: Boolean,
     onDurationDetected: (Long) -> Unit,
+    onReadyChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var playbackError by remember(videoUrl) { mutableStateOf<String?>(null) }
+    var isBuffering by remember(videoUrl) { mutableStateOf(true) }
     
     val exoPlayer = remember(videoUrl) {
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl)))
-            prepare()
-            playWhenReady = true
             repeatMode = ExoPlayer.REPEAT_MODE_OFF
-            
+
             addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_READY) {
-                        val durationMs = duration
-                        if (durationMs > 0) {
-                            onDurationDetected(durationMs)
+                    when (playbackState) {
+                        Player.STATE_BUFFERING -> {
+                            isBuffering = true
                         }
+                        Player.STATE_READY -> {
+                            isBuffering = false
+                            playbackError = null
+                            val durationMs = duration
+                            if (durationMs > 0) {
+                                onDurationDetected(durationMs)
+                            }
+                        }
+                        Player.STATE_ENDED -> isBuffering = false
                     }
                 }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    isBuffering = false
+                    playbackError = "This video couldn't be played"
+                }
             })
+
+            if (videoUrl.isNotBlank()) {
+                setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl)))
+                prepare()
+                playWhenReady = true
+            } else {
+                isBuffering = false
+                playbackError = "Video is unavailable"
+            }
         }
+    }
+
+    LaunchedEffect(videoUrl, isBuffering, playbackError) {
+        // A failed item remains visible long enough to retry, but cannot permanently block the
+        // sequence. Successful videos pause story progress until their first frame is ready.
+        onReadyChanged(videoUrl.isBlank() || playbackError != null || !isBuffering)
     }
     
     LaunchedEffect(isPaused) {
@@ -1274,17 +1310,59 @@ private fun StoryVideoPlayer(
         }
     }
     
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                player = exoPlayer
-                useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                setShutterBackgroundColor(android.graphics.Color.BLACK)
+    Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+        AndroidView(
+            factory = { ctx ->
+                (LayoutInflater.from(ctx).inflate(R.layout.story_player_view, null, false) as PlayerView).apply {
+                    player = exoPlayer
+                }
+            },
+            update = { playerView ->
+                if (playerView.player !== exoPlayer) playerView.player = exoPlayer
+            },
+            onRelease = { playerView -> playerView.player = null },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        if (isBuffering && playbackError == null) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
+            ) {
+                BasicText("Loading video…", style = TextStyle(Color.White, 13.sp, FontWeight.Medium))
             }
-        },
-        modifier = modifier.background(Color.Black)
-    )
+        }
+
+        playbackError?.let { message ->
+            Column(
+                Modifier
+                    .padding(28.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                BasicText(message, style = TextStyle(Color.White, 15.sp, FontWeight.SemiBold))
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color.White.copy(alpha = 0.18f))
+                        .clickable {
+                            playbackError = null
+                            isBuffering = true
+                            exoPlayer.prepare()
+                            exoPlayer.playWhenReady = !isPaused
+                        }
+                        .padding(horizontal = 18.dp, vertical = 9.dp)
+                ) {
+                    BasicText("Retry", style = TextStyle(Color.White, 13.sp, FontWeight.SemiBold))
+                }
+            }
+        }
+    }
 }
 
 private fun formatTimeAgo(dateString: String): String {

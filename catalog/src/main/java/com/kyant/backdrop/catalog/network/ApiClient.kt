@@ -1030,27 +1030,6 @@ object ApiClient {
         }
     }
 
-    suspend fun setDeveloperPremiumOverride(
-        context: Context,
-        enabled: Boolean
-    ): Result<PremiumVerifyResponse> {
-        return try {
-            val token = getToken(context) ?: return Result.failure(Exception("Not logged in"))
-            val response = client.post("$BASE_URL/premium/debug-override") {
-                header("Authorization", "Bearer $token")
-                setBody(DeveloperPremiumOverrideRequest(enabled))
-            }
-            if (response.status.isSuccess()) {
-                Result.success(response.body())
-            } else {
-                val error: ApiError = response.body()
-                Result.failure(Exception(error.getErrorMessage()))
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
     suspend fun getCreatorPro(context: Context): Result<CreatorProResponse> {
         return try {
             val token = getToken(context) ?: return Result.failure(Exception("Not logged in"))
@@ -1077,27 +1056,6 @@ object ApiClient {
             val response = client.patch("$BASE_URL/premium/creator-pro/settings") {
                 header("Authorization", "Bearer $token")
                 setBody(request)
-            }
-            if (response.status.isSuccess()) {
-                Result.success(response.body())
-            } else {
-                val error: ApiError = response.body()
-                Result.failure(Exception(error.getErrorMessage()))
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    suspend fun setDeveloperCreatorProOverride(
-        context: Context,
-        enabled: Boolean
-    ): Result<CreatorProResponse> {
-        return try {
-            val token = getToken(context) ?: return Result.failure(Exception("Not logged in"))
-            val response = client.post("$BASE_URL/premium/creator-pro/debug-override") {
-                header("Authorization", "Bearer $token")
-                setBody(DeveloperCreatorProOverrideRequest(enabled))
             }
             if (response.status.isSuccess()) {
                 Result.success(response.body())
@@ -1229,6 +1187,39 @@ object ApiClient {
         }
     }
     
+    /**
+     * Reports posts that entered the viewport so the backend ranker can demote
+     * them on the next load. Failures are non-fatal: a dropped batch only costs
+     * ranking freshness.
+     */
+    suspend fun recordFeedImpressions(context: Context, postIds: List<String>): Result<Unit> {
+        return try {
+            if (postIds.isEmpty()) return Result.success(Unit)
+            val token = getToken(context) ?: return Result.failure(Exception("Not logged in"))
+            val safeIds = postIds
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(100)
+                .map { InputSecurity.identifier(it, "postId") }
+                .toList()
+            if (safeIds.isEmpty()) return Result.success(Unit)
+            val response = client.post("$BASE_URL/posts/feed/impressions") {
+                header("Authorization", "Bearer $token")
+                contentType(ContentType.Application.Json)
+                setBody(FeedImpressionsRequest(safeIds))
+            }
+            if (response.status.isSuccess()) {
+                Result.success(Unit)
+            } else {
+                Result.failure(Exception("Failed to record feed impressions"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     // Create post (multipart FormData)
     suspend fun createPost(
         context: Context,
@@ -2206,6 +2197,30 @@ object ApiClient {
         return try {
             val token = getToken(context) ?: return Result.failure(Exception("Not logged in"))
             val response = client.delete("$BASE_URL/connections/$connectionId/cancel") {
+                header("Authorization", "Bearer $token")
+            }
+            if (response.status.isSuccess()) {
+                Result.success(response.body())
+            } else {
+                Result.failure(Exception("Failed to cancel request"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Withdraw whatever request we have outstanding to this person.
+     *
+     * A profile painted from a cached snapshot knows who it is showing long
+     * before it knows which row holds the request, and the id it carries may
+     * name a row that no longer exists. The server resolves the pair itself and
+     * reports where the two of you actually stand.
+     */
+    suspend fun cancelSentRequestToUser(context: Context, userId: String): Result<ConnectionResponse> {
+        return try {
+            val token = getToken(context) ?: return Result.failure(Exception("Not logged in"))
+            val response = client.delete("$BASE_URL/connections/user/$userId/request") {
                 header("Authorization", "Bearer $token")
             }
             if (response.status.isSuccess()) {
@@ -3646,9 +3661,13 @@ object ApiClient {
                     safeLinkUrl?.let { append("linkUrl", it) }
                     safeLinkTitle?.let { append("linkTitle", it) }
                     safeMediaBytes?.let { (bytes, mimeType) ->
-                        val extension = when {
-                            mimeType.contains("video") -> ".mp4"
-                            mimeType.contains("png") -> ".png"
+                        val extension = when (mimeType) {
+                            "image/png" -> ".png"
+                            "image/gif" -> ".gif"
+                            "image/webp" -> ".webp"
+                            "video/webm" -> ".webm"
+                            "video/quicktime" -> ".mov"
+                            "video/mp4" -> ".mp4"
                             else -> ".jpg"
                         }
                         append("media", bytes, Headers.build {

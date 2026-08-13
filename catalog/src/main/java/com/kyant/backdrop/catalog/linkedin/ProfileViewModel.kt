@@ -215,18 +215,31 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
     ) {
         val state = _uiState.value
         val profile = state.profile
-        _uiState.value = state.copy(
-            profile = profile?.copy(
-                viewerContext = profile.viewerContext.copy(
-                    connectionStatus = relationship.status,
-                    connectionId = relationship.connectionId
-                )
-            ),
-            connectionStatus = relationship.status,
-            connectionId = relationship.connectionId
-        )
+        val unchanged = state.connectionStatus == relationship.status &&
+            state.connectionId == relationship.connectionId
+        if (!unchanged) {
+            _uiState.value = state.copy(
+                profile = profile?.copy(
+                    viewerContext = profile.viewerContext.copy(
+                        connectionStatus = relationship.status,
+                        connectionId = relationship.connectionId
+                    )
+                ),
+                connectionStatus = relationship.status,
+                connectionId = relationship.connectionId
+            )
+        }
         if (publish && profile != null) {
             RelationshipStore.update(profile.user.id, relationship)
+        }
+        /*
+         * The persisted snapshot is what a revisit paints from before the network
+         * answers. Leaving it on the old relationship is why a cancelled request
+         * came back as "Pending" — and it came back carrying the connection id of
+         * a row that had already been deleted, so cancelling again could not work.
+         */
+        if (!unchanged && profile != null) {
+            persistCurrentProfileSnapshot()
         }
     }
 
@@ -995,16 +1008,32 @@ class ProfileViewModel(private val context: Context) : ViewModel() {
         }
     }
     
+    /*
+     * Cancel by connection id when the header has one, by recipient when it does
+     * not. Bailing out on a null id — as this did — made Cancel a button that
+     * looked live, sent nothing and reported nothing, which is exactly what a
+     * profile restored from a cached snapshot hands you: the pending status
+     * without the row that backs it.
+     */
     fun cancelConnectionRequest() {
-        val connectionId = _uiState.value.connectionId ?: return
+        val userId = _uiState.value.profile?.user?.id ?: return
         if (_uiState.value.connectionActionInProgress) return
-        
-        val previous = PersonRelationship(_uiState.value.connectionStatus, connectionId)
+
+        val previous = PersonRelationship(
+            _uiState.value.connectionStatus,
+            _uiState.value.connectionId
+        )
         applyRelationship(PersonRelationship())
         _uiState.value = _uiState.value.copy(connectionActionInProgress = true)
-        
+
         viewModelScope.launch {
-            ApiClient.cancelConnectionRequest(context, connectionId)
+            val connectionId = previous.connectionId
+            val result = if (connectionId != null) {
+                ApiClient.cancelConnectionRequest(context, connectionId)
+            } else {
+                ApiClient.cancelSentRequestToUser(context, userId)
+            }
+            result
                 .onSuccess { response ->
                     applyRelationship(response.canonicalRelationship("none"))
                     _uiState.value = _uiState.value.copy(

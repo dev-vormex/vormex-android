@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
+import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CredentialOption
 import androidx.credentials.GetCredentialRequest
@@ -73,7 +74,11 @@ object GoogleAuthHelper {
             // Credential Manager sign-in prompts have not been initialized for this app.
             val googleIdOption = GetSignInWithGoogleOption.Builder(googleClientId)
                 .build()
-            val result = getCredential(activity, credentialManager, googleIdOption)
+            val result = getCredentialWithReauthRecovery(
+                activity = activity,
+                credentialManager = credentialManager,
+                credentialOption = googleIdOption
+            )
                 ?: return@withContext GoogleSignInResult.Error(
                     "Google could not return an account for this app. Check the Google OAuth setup for com.vormex.android."
                 )
@@ -101,10 +106,17 @@ object GoogleAuthHelper {
             GoogleSignInResult.Error("No usable Google account found. Please add or re-authenticate a Google account on this device.")
         } catch (e: GetCredentialException) {
             Log.w(TAG, "Credential Manager sign-in failed: ${e.type}", e)
-            // Handle specific error types
             when {
-                e.type == "android.credentials.GetCredentialException.TYPE_USER_CANCELED" ||
-                e.message?.contains("canceled", ignoreCase = true) == true -> {
+                isAccountReauthenticationFailure(e.message) -> {
+                    // Google Play services sometimes reports a failed account reauthentication
+                    // with TYPE_USER_CANCELED. Treating that as a normal dismissal makes the
+                    // button appear to do nothing and hides the real action the user must take.
+                    GoogleSignInResult.Error(
+                        "Google couldn't verify that account. Choose a different Google account, " +
+                            "or re-authenticate it in Android Settings, then try again."
+                    )
+                }
+                isUserCancellation(e.type, e.message) -> {
                     GoogleSignInResult.Cancelled
                 }
                 e.message?.contains("No credentials available", ignoreCase = true) == true -> {
@@ -123,6 +135,31 @@ object GoogleAuthHelper {
     internal fun isGoogleIdTokenCredentialType(type: String): Boolean =
         type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL ||
             type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_SIWG_CREDENTIAL
+
+    internal fun isAccountReauthenticationFailure(message: String?): Boolean {
+        val normalized = message.orEmpty()
+        return normalized.contains("account reauth", ignoreCase = true) ||
+            normalized.contains("reauthentication failed", ignoreCase = true)
+    }
+
+    internal fun isUserCancellation(type: String, message: String?): Boolean =
+        type == "android.credentials.GetCredentialException.TYPE_USER_CANCELED" ||
+            message?.contains("canceled", ignoreCase = true) == true ||
+            message?.contains("cancelled", ignoreCase = true) == true
+
+    /**
+     * Credential providers retain an active account session independently of Vormex's
+     * own auth token. Clear it on explicit logout so the next sign-in always offers the
+     * complete account chooser instead of repeatedly selecting a stale Google session.
+     */
+    suspend fun clearCredentialState(context: Context) {
+        try {
+            CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+        } catch (e: Exception) {
+            // Logout must still complete when a device has an old/disabled credential provider.
+            Log.w(TAG, "Could not clear Credential Manager state.", e)
+        }
+    }
 
     private fun redactedClientId(clientId: String): String {
         if (clientId.isBlank()) return "not configured"
@@ -160,6 +197,29 @@ object GoogleAuthHelper {
         } catch (e: NoCredentialException) {
             Log.w(TAG, "No Google credential for ${credentialOption::class.java.simpleName}.", e)
             null
+        }
+    }
+
+    private suspend fun getCredentialWithReauthRecovery(
+        activity: Activity,
+        credentialManager: CredentialManager,
+        credentialOption: CredentialOption
+    ): GetCredentialResponse? {
+        return try {
+            getCredential(activity, credentialManager, credentialOption)
+        } catch (e: GetCredentialException) {
+            if (!isAccountReauthenticationFailure(e.message)) throw e
+
+            // Error 16 / "Account reauth failed" is commonly caused by a stale active
+            // provider session. Clearing it forces Google to present the full chooser on
+            // this same button press, allowing another healthy account to be selected.
+            Log.w(TAG, "Google account reauthentication failed; resetting provider state and retrying once.")
+            try {
+                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+            } catch (clearError: Exception) {
+                Log.w(TAG, "Credential state reset failed; retrying the chooser anyway.", clearError)
+            }
+            getCredential(activity, credentialManager, credentialOption)
         }
     }
 }

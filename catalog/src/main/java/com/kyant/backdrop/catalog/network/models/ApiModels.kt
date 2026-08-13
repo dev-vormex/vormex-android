@@ -2439,6 +2439,16 @@ data class ReelViewRequest(
     val source: String = "feed"
 )
 
+/**
+ * Posts that entered the viewport. The backend ranker demotes already-seen
+ * posts; without this signal it re-ranks from identical inputs on every load
+ * and returns the same order. Ranking stays server-side — this only ships ids.
+ */
+@Serializable
+data class FeedImpressionsRequest(
+    val postIds: List<String>
+)
+
 @Serializable
 data class ReelPollVoteResponse(
     val success: Boolean,

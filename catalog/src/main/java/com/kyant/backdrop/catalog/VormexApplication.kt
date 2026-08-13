@@ -27,6 +27,10 @@ class VormexApplication : Application() {
         registerChatSocketWarmup()
     }
 
+    fun refreshCrossedPathsPresence() {
+        crossedPathsPresence.refresh()
+    }
+
     private fun registerChatSocketWarmup() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {

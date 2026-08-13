@@ -355,6 +355,20 @@ class FeedViewModel(private val context: Context) : ViewModel() {
 
     private var isFeedRequestInFlight = false
     private var pendingFeedForceRefresh = false
+
+    /*
+     * Viewport impressions, batched.
+     *
+     * The backend ranker demotes posts the viewer has already seen, but nothing
+     * ever reported them, so every load re-ranked from identical inputs and
+     * produced the same order. These are reported per batch rather than per
+     * post so a fast scroll does not fire a request per card.
+     */
+    private val reportedImpressions = mutableSetOf<String>()
+    private val pendingImpressions = mutableSetOf<String>()
+    private var impressionFlushJob: Job? = null
+    /** The first load of a session asks the backend for a fresh ranking. */
+    private var hasRequestedFreshRanking = false
     private var isStoriesRequestInFlight = false
     private var isCurrentUserRequestInFlight = false
     private var isStreakRequestInFlight = false
@@ -1178,6 +1192,7 @@ class FeedViewModel(private val context: Context) : ViewModel() {
             resetSessionRuntimeState()
             ReelsFeedCacheStore.clear(context)
             ApiClient.logout(context)
+            GoogleAuthHelper.clearCredentialState(context)
             currentUserId?.let { ApiClient.removeSavedAccount(context, it) }
             val accounts = ApiClient.getSavedAccountSessions(context)
             _uiState.value = FeedUiState(savedAccounts = accounts)
@@ -1383,6 +1398,30 @@ class FeedViewModel(private val context: Context) : ViewModel() {
         }
     }
 
+    /**
+     * Records a post as seen. Called as cards enter the feed viewport; the
+     * backend uses it to rotate seen posts down on the next ranking.
+     */
+    fun reportPostImpression(postId: String) {
+        if (postId.isBlank()) return
+        val isNew = synchronized(reportedImpressions) { reportedImpressions.add(postId) }
+        if (!isNew) return
+        synchronized(pendingImpressions) { pendingImpressions.add(postId) }
+        if (impressionFlushJob?.isActive == true) return
+        impressionFlushJob = viewModelScope.launch {
+            delay(2_000)
+            flushPostImpressions()
+        }
+    }
+
+    private suspend fun flushPostImpressions() {
+        val batch = synchronized(pendingImpressions) {
+            if (pendingImpressions.isEmpty()) return
+            pendingImpressions.toList().also { pendingImpressions.clear() }
+        }
+        ApiClient.recordFeedImpressions(context, batch)
+    }
+
     fun loadFeed(forceRefresh: Boolean = false) {
         if (!forceRefresh && isFresh(lastFeedLoadedAt, feedCacheTtlMillis)) {
             return
@@ -1409,11 +1448,24 @@ class FeedViewModel(private val context: Context) : ViewModel() {
                 error = null
             )
 
+            /*
+             * A pull-to-refresh, and the first load of a session, are explicit
+             * requests for a fresh ranking, so they skip the server's ranked-page
+             * snapshot. Pending impressions are reported first so the new ranking
+             * actually accounts for what was just on screen — otherwise a refresh
+             * re-ranks from stale inputs and returns the same order.
+             */
+            val requestFreshRanking = forceRefresh || !hasRequestedFreshRanking
+            if (requestFreshRanking) {
+                runCatching { flushPostImpressions() }
+                hasRequestedFreshRanking = true
+            }
+
             ApiClient.getFeed(
                 context = context,
                 limit = HomeFeedPageSize,
                 mode = "recommended",
-                useCache = !forceRefresh
+                useCache = !requestFreshRanking
             )
                 .onSuccess { response ->
                     // Backend recommended mode is the source of truth; the Kotlin ranker stays

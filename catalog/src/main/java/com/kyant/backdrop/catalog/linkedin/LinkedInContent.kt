@@ -1698,6 +1698,7 @@ fun LinkedInContent(
                                     modulePlacements = uiState.modulePlacements,
                                     recommendationSessionId = uiState.recommendationSessionId,
                                     recommendationRequestId = uiState.recommendationRequestId,
+                                    onPostImpression = viewModel::reportPostImpression,
                                     storyGroups = uiState.storyGroups,
                                     // Reels data
                                     showReelsOnHome = showReelsOnHome,
@@ -4391,6 +4392,12 @@ private fun FeedScreen(
     modulePlacements: List<com.kyant.backdrop.catalog.network.models.HomeModulePlacement> = emptyList(),
     recommendationSessionId: String? = null,
     recommendationRequestId: String? = null,
+    /**
+     * Reports a post as seen. The backend ranker demotes already-seen posts, so
+     * without this the feed re-ranks from identical inputs on every load and
+     * returns the same order.
+     */
+    onPostImpression: (String) -> Unit = {},
     storyGroups: List<StoryGroup> = emptyList(),
     // Reels data
     showReelsOnHome: Boolean = false,
@@ -4699,6 +4706,10 @@ private fun FeedScreen(
         ) { row ->
             when (row) {
                 is FeedListRow.PostItem -> {
+                    // A LazyColumn only composes rows at or near the viewport,
+                    // so first composition is a fair proxy for "seen". The
+                    // ViewModel batches and de-duplicates these.
+                    LaunchedEffect(row.post.id) { onPostImpression(row.post.id) }
                     Column {
                         if (
                             row.post.isBoosted ||
@@ -6682,7 +6693,6 @@ private fun MoreCreatorProDetailsScreen(
     var premiumState by remember { mutableStateOf<PremiumSubscriptionResponse?>(null) }
     var creatorProState by remember { mutableStateOf<CreatorProResponse?>(null) }
     var isLoading by remember { mutableStateOf(true) }
-    var isUpdatingOverride by remember { mutableStateOf(false) }
     var isUpdatingSettings by remember { mutableStateOf(false) }
     var selectedBillingCycle by rememberSaveable { mutableStateOf("monthly") }
 
@@ -6703,34 +6713,6 @@ private fun MoreCreatorProDetailsScreen(
             userId = currentUserId,
             plan = "creator_pro"
         )
-    }
-
-    fun setCreatorProOverride(enabled: Boolean) {
-        if (isUpdatingOverride) return
-        scope.launch {
-            isUpdatingOverride = true
-            ApiClient.setDeveloperCreatorProOverride(context, enabled)
-                .onSuccess { response ->
-                    creatorProState = response
-                    response.subscription?.let { premiumState = it }
-                    PremiumCheckoutManager.notifyPremiumStateChanged()
-                    Toast.makeText(
-                        context,
-                        response.message.ifBlank {
-                            if (enabled) "Creator Pro test mode is on." else "Creator Pro test mode is off."
-                        },
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-                .onFailure { error ->
-                    Toast.makeText(
-                        context,
-                        error.message ?: "Unable to update Creator Pro test mode.",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            isUpdatingOverride = false
-        }
     }
 
     fun updateCreatorProSettings(request: CreatorProSettingsRequest) {
@@ -6847,11 +6829,9 @@ private fun MoreCreatorProDetailsScreen(
                 premiumState = premiumState,
                 selectedBillingCycle = selectedBillingCycle,
                 isLoading = isLoading || checkoutState.isProcessingPurchase,
-                isUpdatingOverride = isUpdatingOverride,
                 isUpdatingSettings = isUpdatingSettings,
                 onBillingCycleChange = { selectedBillingCycle = it },
                 onStartCheckout = ::launchCreatorProCheckout,
-                onToggleCreatorProTest = ::setCreatorProOverride,
                 onUpdateSettings = ::updateCreatorProSettings
             )
 
@@ -7147,7 +7127,6 @@ private fun MorePremiumDetailsScreen(
     var isLoadingCreatorProState by remember { mutableStateOf(true) }
     var isCancellingPremium by remember { mutableStateOf(false) }
     var isActivatingBoost by remember { mutableStateOf(false) }
-    var isUpdatingCreatorPro by remember { mutableStateOf(false) }
     var isUpdatingCreatorProSettings by remember { mutableStateOf(false) }
 
     var showCelebration by remember { mutableStateOf(false) }
@@ -7251,34 +7230,6 @@ private fun MorePremiumDetailsScreen(
                         Toast.LENGTH_SHORT
                     ).show()
                 }
-        }
-    }
-
-    fun setCreatorProOverride(enabled: Boolean) {
-        if (isUpdatingCreatorPro) return
-        scope.launch {
-            isUpdatingCreatorPro = true
-            ApiClient.setDeveloperCreatorProOverride(context, enabled)
-                .onSuccess { response ->
-                    creatorProState = response
-                    response.subscription?.let { premiumState = it }
-                    PremiumCheckoutManager.notifyPremiumStateChanged()
-                    Toast.makeText(
-                        context,
-                        response.message.ifBlank {
-                            if (enabled) "Creator Pro test mode is on." else "Creator Pro test mode is off."
-                        },
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-                .onFailure { error ->
-                    Toast.makeText(
-                        context,
-                        error.message ?: "Unable to update Creator Pro test mode.",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            isUpdatingCreatorPro = false
         }
     }
 
@@ -7434,11 +7385,9 @@ private fun MorePremiumDetailsScreen(
                 premiumState = premiumState,
                 selectedBillingCycle = selectedCreatorProBillingCycle,
                 isLoading = isLoadingCreatorProState,
-                isUpdatingOverride = isUpdatingCreatorPro,
                 isUpdatingSettings = isUpdatingCreatorProSettings,
                 onBillingCycleChange = { selectedCreatorProBillingCycle = it },
                 onStartCheckout = ::launchCreatorProCheckout,
-                onToggleCreatorProTest = ::setCreatorProOverride,
                 onUpdateSettings = ::updateCreatorProSettings
             )
         }
@@ -7458,18 +7407,15 @@ private fun MoreCreatorProPanel(
     premiumState: PremiumSubscriptionResponse?,
     selectedBillingCycle: String,
     isLoading: Boolean,
-    isUpdatingOverride: Boolean,
     isUpdatingSettings: Boolean,
     onBillingCycleChange: (String) -> Unit,
     onStartCheckout: () -> Unit,
-    onToggleCreatorProTest: (Boolean) -> Unit,
     onUpdateSettings: (CreatorProSettingsRequest) -> Unit
 ) {
     val access = creatorProState?.access
     val settings = creatorProState?.settings
     val analytics = creatorProState?.analytics
     val isCreatorProActive = access?.canUseCreatorPro == true || premiumState?.isCreatorPro == true
-    val canUseDebugToggle = premiumState?.developerPremiumOverrideAvailable == true
     val planOptions = access?.planOptions?.takeIf { it.isNotEmpty() }
         ?: premiumState?.creatorPro?.planOptions.orEmpty()
     val orderedPlanOptions = planOptions.takeIf { it.isNotEmpty() }?.let(::premiumOrderedPlanOptions).orEmpty()
@@ -7549,7 +7495,7 @@ private fun MoreCreatorProPanel(
                     )
                 )
             }
-            if (isLoading || isUpdatingOverride || isUpdatingSettings) {
+            if (isLoading || isUpdatingSettings) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(22.dp),
                     strokeWidth = 2.dp,
@@ -7796,20 +7742,6 @@ private fun MoreCreatorProPanel(
             )
         }
 
-        if (canUseDebugToggle) {
-            CreatorProSettingRow(
-                title = "Test Creator Pro",
-                detail = if (isCreatorProActive) "Creator Pro is enabled for this account" else "Enable Creator Pro without payment",
-                checked = isCreatorProActive,
-                enabled = !isUpdatingOverride,
-                contentColor = contentColor,
-                secondaryTextColor = secondaryTextColor,
-                accentColor = accentColor,
-                borderColor = dividerColor,
-                backdrop = backdrop,
-                onChange = onToggleCreatorProTest
-            )
-        }
     }
 }
 
